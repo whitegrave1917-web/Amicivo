@@ -12,6 +12,7 @@ import 'package:Cuplivo/core/providers/assistant_provider.dart';
 import 'package:Cuplivo/core/providers/memory_provider_v2.dart';
 import 'package:Cuplivo/core/providers/settings_provider.dart';
 import 'package:Cuplivo/core/services/chat/chat_service.dart';
+import 'package:Cuplivo/core/services/memory/memory_lifecycle_logs.dart';
 import 'package:Cuplivo/core/services/memory/memory_pipeline.dart';
 import 'package:Cuplivo/core/services/memory/memory_repository.dart';
 import 'package:Cuplivo/core/services/memory/memory_trace.dart';
@@ -69,6 +70,7 @@ void main() {
   late BusinessPreferences preferences;
   late ChatDatabaseRepository chatRepository;
   late MemoryRepository memoryRepository;
+  late MemoryLifecycleLogs lifecycleLogs;
   late ChatService chatService;
   late SettingsProvider settings;
   late AssistantProvider assistants;
@@ -90,7 +92,13 @@ void main() {
     final businessRepository = BusinessRepository(database);
     preferences = BusinessPreferences(businessRepository);
     chatRepository = ChatDatabaseRepository(database);
-    memoryRepository = MemoryRepository(preferences);
+    lifecycleLogs = MemoryLifecycleLogs(
+      directory: () async => Directory('${tempDir.path}/logs'),
+    );
+    memoryRepository = MemoryRepository(
+      preferences,
+      lifecycleLogs: lifecycleLogs,
+    );
     await chatRepository.ensureReady();
     await preferences.load();
 
@@ -118,6 +126,7 @@ void main() {
     PathProviderPlatform.instance = previousPathProvider;
     await chatService.close();
     await database.close();
+    await lifecycleLogs.read();
     if (await tempDir.exists()) {
       await tempDir.delete(recursive: true);
     }

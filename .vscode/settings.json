@@ -1,0 +1,21 @@
+{
+  "dart.analysisExcludedFolders": [
+    "dependencies/downsize/test",
+    "dependencies/flutter_inappwebview_android/example",
+    "dependencies/flutter_inappwebview_android/test",
+    "dependencies/flutter_inappwebview_ios/example",
+    "dependencies/flutter_inappwebview_ios/test",
+    "dependencies/flutter_inappwebview_macos/example",
+    "dependencies/flutter_inappwebview_macos/test",
+    "dependencies/flutter_inappwebview_windows/example",
+    "dependencies/flutter_inappwebview_windows/test",
+    "dependencies/flutter_math_fork/example",
+    "dependencies/flutter_math_fork/test",
+    "dependencies/liquid_glass_widgets/test",
+    "dependencies/mcp_client/example",
+    "dependencies/mcp_client/test",
+    "dependencies/terminal_view/example",
+    "dependencies/terminal_view/test",
+    "dependencies/webview_windows/test"
+  ]
+}

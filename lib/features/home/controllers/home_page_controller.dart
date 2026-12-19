@@ -30,6 +30,8 @@ import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import 'package:image_picker/image_picker.dart';
 import '../../../core/models/chat_input_data.dart';
+import '../../../core/services/model_spec/model_spec_resolver.dart';
+import '../services/borzoi_capture.dart';
 import '../../../core/models/assistant.dart';
 import '../../../core/models/chat_message.dart';
 import '../../../core/models/group_chat.dart';
@@ -1188,6 +1190,8 @@ class HomePageController extends ChangeNotifier {
         _scrollCtrl.stickToBottomAfterGeneration();
       }
     };
+    _viewModel.onImageTurnStarted = (input, id) =>
+        petCapture?.started(input, id);
     _viewModel.onAssistantMessageFinished = _handleAssistantMessageFinished;
   }
 
@@ -1852,6 +1856,38 @@ class HomePageController extends ChangeNotifier {
           (id) => provider.byId(id) != null,
         );
   }
+
+  BorzoiCapture? petCapture;
+  ValueChanged<BorzoiReaction>? onPetReaction;
+
+  BorzoiTarget? get borzoiTarget {
+    final chat = currentConversation;
+    if (chat == null || chat.isGroupConversation || isLoadingWindow) {
+      return null;
+    }
+    final settings = _context.read<SettingsProvider>();
+    final assistant = _context
+        .read<AssistantProvider>()
+        .resolveConversationAssistant(chat.assistantId);
+    final model = _messageGenerationService.getModelConfig(
+      settings,
+      assistant,
+      conversation: chat,
+    );
+    final key = model.providerKey;
+    final id = model.modelId;
+    if (key == null || id == null) return null;
+    final cfg = settings.getProviderConfig(key);
+    if (!cfg.enabled ||
+        !ModelSpecResolver.instance.spec(cfg, id).supportsImageInput) {
+      return null;
+    }
+    return (chat: chat.id, provider: key, model: id, assistant: assistant?.id);
+  }
+
+  // A pet capture is never an edit of the message open in the composer.
+  Future<ChatInputSubmissionResult> sendBorzoi(ChatInputData input) =>
+      _viewModel.sendMessage(input);
 
   Future<ChatInputSubmissionResult> sendMessage(ChatInputData input) async {
     final submission = input.draftSubmission;
@@ -3390,6 +3426,16 @@ class HomePageController extends ChangeNotifier {
     if (!_canUseContext('_handleAssistantMessageFinished') ||
         message.role != 'assistant') {
       return;
+    }
+    try {
+      final reaction = petCapture?.finished(
+        message.conversationId,
+        message.id,
+        message.content,
+      );
+      if (reaction != null) onPetReaction?.call(reaction);
+    } catch (_) {
+      // Optional overlay feedback must never interrupt chat finalization.
     }
     // A subagent finishes in its own conversation. Reading its conclusion aloud
     // while the user is looking at something else is the page-level callback

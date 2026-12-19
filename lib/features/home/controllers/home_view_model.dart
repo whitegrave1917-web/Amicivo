@@ -459,6 +459,8 @@ class HomeViewModel extends ChangeNotifier {
   void Function(String conversationId)? onStreamFinished;
   VoidCallback? onConversationIdle;
 
+  void Function(ChatInputData input, String id)? onImageTurnStarted;
+
   /// Completes once downstream work has taken over background execution.
   FutureOr<void> Function(ChatMessage message)? onAssistantMessageFinished;
 
@@ -1324,6 +1326,11 @@ class HomeViewModel extends ChangeNotifier {
       assistantOverride: sourceAssistant,
     );
 
+    final reply = result.assistantMessage;
+    if (result.success && reply != null && input.imagePaths.isNotEmpty) {
+      onImageTurnStarted?.call(input, reply.id);
+    }
+
     if (input.draftSubmission != null &&
         _chatService.composerDrafts != null &&
         await _chatService.composerDrafts!.wasSubmitted(
@@ -1474,6 +1481,7 @@ class HomeViewModel extends ChangeNotifier {
       documents: List<DocumentAttachment>.of(input.documents),
       uiContext: input.uiContext,
       draftSubmission: input.draftSubmission,
+      skipMemoryRecall: input.skipMemoryRecall,
     );
   }
 

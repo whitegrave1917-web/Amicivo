@@ -112,6 +112,13 @@ void main() {
       );
       await sourceRepository.markMigrationComplete();
 
+      await sourceRepository.database.customStatement(
+        'CREATE TABLE memory_embedding_cache (model_fingerprint TEXT)',
+      );
+      await sourceRepository.database.customStatement(
+        "INSERT INTO memory_embedding_cache VALUES ('test-fingerprint')",
+      );
+
       final snapshotFile = File('${directory.path}/snapshot.sqlite');
       final info = await ChatDatabaseRepository.createConsistentSnapshot(
         sourceFile: sourceFile,
@@ -135,6 +142,14 @@ void main() {
       try {
         await snapshotRepository.ensureReady();
         await snapshotRepository.validateIntegrity();
+        const cacheTable =
+            "SELECT name FROM sqlite_master "
+            "WHERE name = 'memory_embedding_cache'";
+        expect(
+          await snapshotRepository.database.customSelect(cacheTable).get(),
+          isEmpty,
+        );
+
         expect(
           (await snapshotRepository.getMessagesRange(
             'conversation',

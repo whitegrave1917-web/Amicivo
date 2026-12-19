@@ -1,6 +1,7 @@
 import '../../../core/models/carried_original.dart';
 import '../../../core/models/native_compaction.dart';
 import '../../../core/services/api/request_image_context.dart';
+import '../../../core/services/api/request_history_context.dart';
 import '../../../l10n/app_localizations.dart';
 import '../../intelligent_ui/host/ui_user_context_parts.dart';
 import '../../intelligent_ui/models/ui_context_attachment.dart';
@@ -33,6 +34,7 @@ import '../../../core/services/logging/context_log_models.dart';
 import '../../../core/services/memory/memory_block_builder.dart';
 import '../../../core/services/memory/memory_prompts.dart';
 import '../../../core/services/memory/memory_snapshot.dart';
+import '../../../core/services/memory/memory_context.dart';
 import '../../../core/models/skills_binding.dart';
 import '../../../core/providers/workspace_provider.dart';
 import '../../../core/services/search/search_tool_service.dart';
@@ -88,46 +90,6 @@ void _removeGoogleToolSignatures(Map<String, dynamic> message) {
 
 /// What one request does about the memory snapshot (§7.6).
 ///
-/// A snapshot is frozen into exactly one user message — the *carrier* — and the
-/// freeze row's `carriesMemorySnapshot` flag is the record of where it is. That
-/// record decides the request, not the assembly order: while a recorded carrier
-/// still holds exactly the current snapshot nothing moves, because a move
-/// rewrites the request from the old carrier onwards and the provider's prefix
-/// cache stops paying there.
-///
-/// [injectIntoId] is set only when the snapshot has to move, and then it names
-/// the last user message of the request: the one position whose rewrite cannot
-/// invalidate text a later turn would have kept cached.
-///
-/// An empty [prefix] with carriers in [staleCarrierIds] is the "context carries
-/// no snapshot" state — the visible set emptied, or the assistant's memory was
-/// switched off. Nothing is injected and every recorded carrier loses its
-/// prefix on the way out.
-final class MemorySnapshotPlan {
-  const MemorySnapshotPlan({
-    required this.prefix,
-    required this.injectIntoId,
-    required this.staleCarrierIds,
-  });
-
-  /// The snapshot to inject, or `''` when the memory state is empty.
-  final String prefix;
-
-  /// The message that takes [prefix] in this request, or null when the recorded
-  /// carrier already holds it.
-  final String? injectIntoId;
-
-  /// Recorded carriers holding something else. Their prefix is dropped on the
-  /// way out; the freeze rows keep what was actually sent (§8.3).
-  final Set<String> staleCarrierIds;
-
-  static const MemorySnapshotPlan none = MemorySnapshotPlan(
-    prefix: '',
-    injectIntoId: null,
-    staleCarrierIds: <String>{},
-  );
-}
-
 /// Service for building API messages from conversation state.
 ///
 /// This service handles:
@@ -838,11 +800,61 @@ class MessageBuilderService {
     return false;
   }
 
+  /// Split only verified memory segments from their frozen user prompt.
+  void separateResponsesMemory(
+    List<Map<String, dynamic>> messages, {
+    bool contentBlocks = false,
+  }) {
+    for (var i = 0; i < messages.length; i++) {
+      final message = messages[i];
+      if (message['role'] != 'user') continue;
+      if ((message[internalRevisionIdKey] ?? '').toString().isEmpty) continue;
+      final tags = ContextSegmentTags.read(message);
+      if (tags.isEmpty ||
+          tags.first['source'] != ContextSource.memorySnapshot.wireName) {
+        continue;
+      }
+      final content = message['content'];
+      final length = tags.first['length'];
+      if (content is! String ||
+          length is! int ||
+          length <= 0 ||
+          length > content.length) {
+        continue;
+      }
+      final split = MemoryBlockBuilder.splitInjectedPrefix(content);
+      if (split == null || split.prefix.length != length) continue;
+      final memory = split.prefix;
+      final userContent = split.rest;
+      final owner = message[imageContextOwnerKey];
+      final memoryMessage = <String, dynamic>{
+        'role': 'user',
+        'content': memory,
+        responsesMemoryItemKey: true,
+        if (owner != null) imageContextOwnerKey: owner,
+      };
+      ContextSegmentTags.replaceWithSingle(
+        memoryMessage,
+        source: ContextSource.memorySnapshot,
+        length: memory.length,
+      );
+      message['content'] = userContent;
+      ContextSegmentTags.write(message, tags.skip(1).toList());
+      if (contentBlocks) {
+        message[userMemoryTextKey] = memory;
+        continue;
+      }
+      messages.insert(i, memoryMessage);
+      i++;
+    }
+  }
+
   /// Remove internal keys before provider requests.
   void stripInternalRevisionIds(List<Map<String, dynamic>> apiMessages) {
     for (final message in apiMessages) {
       message.remove(internalRevisionIdKey);
       message.remove('_contextSummary');
+      message.remove(memorySnapshotIdsKey);
       message.remove(kelivoContextSegmentsKey);
     }
   }
@@ -1695,6 +1707,16 @@ class MessageBuilderService {
       }
     }
 
+    if (assistant?.usesCoreMemorySelection == true &&
+        memoryPlan.selectedMemoryIds.isNotEmpty) {
+      for (final message in apiMessages) {
+        final tags = ContextSegmentTags.read(message);
+        if (tags.isNotEmpty &&
+            tags.first['source'] == ContextSource.memorySnapshot.wireName) {
+          message[memorySnapshotIdsKey] = memoryPlan.selectedMemoryIds;
+        }
+      }
+    }
     return lastUserImagePaths ?? <String>[];
   }
 
@@ -1741,67 +1763,50 @@ class MessageBuilderService {
     // the same carrier on every turn, and the row map has no order of its own.
     // "Last in request order" is the tie-break, because that is the position
     // whose rewrite costs the least if the snapshot ever has to move.
-    final carriers = <String, String>{};
-    final order = <String>[];
+    final carriers = <MemoryCarrier>[];
+    final seen = <String>{};
     for (final message in apiMessages) {
       if ((message['role'] ?? '').toString() != 'user') continue;
       final revisionId = (message[internalRevisionIdKey] ?? '')
           .toString()
           .trim();
-      if (revisionId.isEmpty || carriers.containsKey(revisionId)) continue;
+      if (revisionId.isEmpty || !seen.add(revisionId)) continue;
       final row = frozenPrompts[revisionId];
       if (row == null || !row.carriesMemorySnapshot) continue;
       final split = MemoryBlockBuilder.splitInjectedPrefix(row.payload);
       if (split == null) continue;
-      carriers[revisionId] = split.prefix;
-      order.add(revisionId);
-    }
-
-    // Memory off is not "no plan". The snapshots frozen into this conversation
-    // were sent while the switch was on, and leaving them there keeps feeding
-    // the model a memory block the assistant no longer has — for as long as the
-    // conversation lives. Their prefixes go on the way out, the same way they do
-    // when the visible set empties; the freeze rows keep what they sent (§8.3).
-    if (!assistant.enableMemory) {
-      return MemorySnapshotPlan(
-        prefix: '',
-        injectIntoId: null,
-        staleCarrierIds: carriers.keys.toSet(),
+      final historical = MemoryContext.fromFrozenSnapshot(
+        assistantId: assistant.id,
+        prefix: split.prefix,
+      );
+      carriers.add(
+        MemoryCarrier(
+          revisionId: revisionId,
+          prefix: historical.blocks.single.content,
+        ),
       );
     }
 
-    final snapshot = await currentMemorySnapshot(
-      assistant: assistant,
-      lang: settings.resolvedMemoryPromptLang,
-      settings: settings,
-    );
-    if (snapshot == null) return MemorySnapshotPlan.none;
-    final wanted = snapshot.isEmpty ? '' : snapshot.prefix;
-
-    String? live;
-    for (final id in order) {
-      if (carriers[id] == wanted) live = id;
+    MemorySnapshotState? snapshot;
+    if (assistant.enableMemory) {
+      try {
+        snapshot = await currentMemorySnapshot(
+          assistant: assistant,
+          lang: settings.resolvedMemoryPromptLang,
+          settings: settings,
+        );
+      } catch (_) {
+        // An unavailable snapshot must not be mistaken for an empty one.
+      }
     }
-    if (live != null) {
-      return MemorySnapshotPlan(
-        prefix: wanted,
-        injectIntoId: null,
-        staleCarrierIds: {
-          for (final id in order)
-            if (id != live) id,
-        },
-      );
-    }
-
-    final target = wanted.isEmpty
-        ? ''
-        : (apiMessages[lastUserIdx][internalRevisionIdKey] ?? '')
-              .toString()
-              .trim();
-    return MemorySnapshotPlan(
-      prefix: wanted,
-      injectIntoId: target.isEmpty ? null : target,
-      staleCarrierIds: carriers.keys.toSet(),
+    return planMemorySnapshot(
+      context: snapshot?.context,
+      enabled: assistant.enableMemory,
+      carriers: carriers,
+      lastUserId: (apiMessages[lastUserIdx][internalRevisionIdKey] ?? '')
+          .toString()
+          .trim(),
+      renderedPrefix: snapshot?.prefix,
     );
   }
 
@@ -2030,6 +2035,9 @@ class MessageBuilderService {
       lang: lang,
       maxItems: maxItems,
       fullInjectionTypes: assistant.memoryFullInjectionTypes,
+      includeProfile: assistant.injectMemoryProfile,
+      coreLimit: assistant.coreMemoryLimit,
+      coreTokenBudget: assistant.coreMemoryTokenBudget,
     );
   }
 
@@ -2104,6 +2112,13 @@ class MessageBuilderService {
             ? resolved.memoryRulesPromptZh
             : resolved.memoryRulesPromptEn;
         buf.write(rules.trim());
+        if (assistant.usesCoreMemorySelection) {
+          buf.write(
+            lang == MemoryPromptLang.zh
+                ? '\n\n这些长期记忆块只包含本轮常驻的核心条目。空块或缺少某一类型不代表记忆库中没有该类型的记录；需要时可用 memory_search_profile 查询。'
+                : '\n\nThese blocks contain only core memories included with this request. Empty or missing blocks do not imply that nothing is stored. Use memory_search_profile when you need more.',
+          );
+        }
       }
       if (wantsRecallRules) {
         if (buf.isNotEmpty) buf.write('\n\n');

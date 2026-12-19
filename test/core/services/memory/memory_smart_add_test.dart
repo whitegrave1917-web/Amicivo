@@ -5,6 +5,7 @@ import 'package:Cuplivo/core/database/business_data.dart';
 import 'package:Cuplivo/core/database/business_preferences.dart';
 import 'package:Cuplivo/core/database/business_repository.dart';
 import 'package:Cuplivo/core/database/chat_database_repository.dart';
+import 'package:Cuplivo/core/models/assistant.dart';
 import 'package:Cuplivo/core/models/memory_entry.dart';
 import 'package:Cuplivo/core/services/memory/memory_prompts.dart';
 import 'package:Cuplivo/core/services/memory/memory_repository.dart';
@@ -142,6 +143,92 @@ Sure:
       expect(d?.action, SmartAddAction.skip);
     });
   });
+
+  test('UPDATE keeps the ID and only accepts classifier labels', () async {
+    final original = await memoryRepository.create(
+      scope: MemoryScope.global,
+      type: MemoryType.identity,
+      content: 'Likes blue',
+      source: MemorySource.extracted,
+      metadata: MemoryMetadata(
+        sourceConversationId: 'original-chat',
+        lastVerifiedAt: DateTime.utc(2026),
+      ),
+    );
+    final batch = await smartAdd.addMany(
+      items: const [
+        SmartAddItem(
+          type: MemoryType.identity,
+          scope: MemoryScope.global,
+          content: 'Likes green',
+        ),
+      ],
+      visibilityAssistantId: 'a1',
+      source: MemorySource.extracted,
+      lang: MemoryPromptLang.en,
+      mode: MemorySmartAddMode.batched,
+      llmCall: (_) async => jsonEncode({
+        'results': [
+          {
+            'index': 1,
+            'action': 'UPDATE',
+            'targetId': original.id,
+            'mergedContent': 'Likes green',
+            'importance': 'high',
+            'stability': 'variable',
+            'sourceConversationId': 'invented',
+            'lastVerifiedAt': 1,
+          },
+        ],
+      }),
+    );
+    expect(batch.identityChanged, isTrue);
+    final result = batch.results.single;
+    expect(result.action, SmartAddAction.update);
+    expect(result.id, original.id);
+    final saved = (await memoryRepository.readAll()).single;
+    expect(saved.content, 'Likes green');
+    expect(saved.metadata.toPayload(), {
+      'sourceConversationId': 'original-chat',
+      'importance': 'high',
+      'stability': 'variable',
+    });
+  });
+
+  test(
+    'UPDATE skips a target edited while the classifier was running',
+    () async {
+      final original = await memoryRepository.create(
+        scope: MemoryScope.global,
+        type: MemoryType.identity,
+        content: 'Likes blue',
+        source: MemorySource.manual,
+      );
+      final result = await smartAdd.addOne(
+        item: const SmartAddItem(
+          type: MemoryType.identity,
+          scope: MemoryScope.global,
+          content: 'Likes green',
+        ),
+        visibilityAssistantId: 'a1',
+        source: MemorySource.extracted,
+        lang: MemoryPromptLang.en,
+        llmCall: (_) async {
+          await memoryRepository.updateContent(original.id, 'User correction');
+          return jsonEncode({
+            'action': 'UPDATE',
+            'targetId': original.id,
+            'mergedContent': 'Likes green',
+          });
+        },
+      );
+      expect(result.action, SmartAddAction.skip);
+      expect(
+        (await memoryRepository.readAll()).single.content,
+        'User correction',
+      );
+    },
+  );
 
   group('candidatesFor (§18.1 item 11)', () {
     test('pads to 5 with recent same-type entries', () async {

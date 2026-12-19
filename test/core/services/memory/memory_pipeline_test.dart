@@ -16,9 +16,11 @@ import 'package:Cuplivo/core/providers/memory_provider_v2.dart';
 import 'package:Cuplivo/core/providers/settings_provider.dart';
 import 'package:Cuplivo/core/services/chat/chat_service.dart';
 import 'package:Cuplivo/core/services/memory/memory_gatekeeper.dart';
+import 'package:Cuplivo/core/services/memory/memory_lifecycle_logs.dart';
 import 'package:Cuplivo/core/services/memory/memory_pipeline.dart';
 import 'package:Cuplivo/core/services/memory/memory_prompts.dart';
 import 'package:Cuplivo/core/services/memory/memory_repository.dart';
+import 'package:Cuplivo/core/services/memory/memory_trace.dart';
 import 'package:drift/drift.dart' show driftRuntimeOptions;
 import 'package:flutter_test/flutter_test.dart';
 // ignore: depend_on_referenced_packages
@@ -71,6 +73,8 @@ void main() {
   late AssistantProvider assistants;
   late List<String> modelPrompts;
   late MemoryPipelineService pipeline;
+  late MemoryLifecycleLogs lifecycleLogs;
+  late MemoryTraceRecorder traceRecorder;
   late Directory tempDir;
   late PathProviderPlatform previousPathProvider;
 
@@ -84,7 +88,14 @@ void main() {
     final businessRepository = BusinessRepository(database);
     preferences = BusinessPreferences(businessRepository);
     chatRepository = ChatDatabaseRepository(database);
-    memoryRepository = MemoryRepository(preferences);
+    lifecycleLogs = MemoryLifecycleLogs(
+      directory: () async => Directory('${tempDir.path}/logs'),
+    );
+    traceRecorder = MemoryTraceRecorder(true, lifecycleLogs);
+    memoryRepository = MemoryRepository(
+      preferences,
+      lifecycleLogs: lifecycleLogs,
+    );
     await chatRepository.ensureReady();
     await preferences.load();
 
@@ -116,6 +127,7 @@ void main() {
 
     modelPrompts = [];
     pipeline = MemoryPipelineService(
+      traceRecorder: traceRecorder,
       chatService: chatService,
       repository: memoryRepository,
       chatRepository: chatRepository,
@@ -140,6 +152,8 @@ void main() {
     PathProviderPlatform.instance = previousPathProvider;
     await chatService.close();
     await database.close();
+    traceRecorder.dispose();
+    await lifecycleLogs.read();
     if (await tempDir.exists()) {
       await tempDir.delete(recursive: true);
     }
@@ -719,6 +733,8 @@ SELECT conversation_id, id, 0, 'text', id, 0, 0 FROM message_rows WHERE conversa
       );
       expect(entries, isNotEmpty);
       expect(entries.first.source, MemorySource.extracted);
+      expect(entries.first.metadata.sourceConversationId, convo.id);
+      expect(entries.first.metadata.sourceMessageId, isNull);
     });
 
     test('user prompt override is used for Gatekeeper', () async {

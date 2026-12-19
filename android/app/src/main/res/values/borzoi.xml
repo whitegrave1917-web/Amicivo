@@ -1,0 +1,20 @@
+<resources>
+    <string name="pet_title">Borzoi · Tap to send screen, hold for menu</string>
+    <string name="pet_rate">Rate screen</string>
+    <string name="pet_ask">Ask a question</string>
+    <string name="pet_explain">Explain screen</string>
+    <string name="pet_translate">Translate screen</string>
+    <string name="pet_sleep">Take a nap</string>
+    <string name="pet_send">Send with screenshot</string>
+    <string name="pet_stop">Stop</string>
+    <string name="pet_permission">Allow Cuplivo to appear over other apps, then retry.</string>
+    <string name="pet_error">Screen capture unavailable. Try again.</string>
+    <string name="pet_dismiss">Tap to cancel</string>
+    <string name="pet_sent">Sent to chat</string>
+    <string name="pet_queued">Queued</string>
+    <string name="pet_changed">Chat or model changed. Restart Borzoi.</string>
+    <string name="pet_failed">Check the chat before retrying.</string>
+    <string name="pet_volume">Media volume is zero</string>
+    <string name="pet_audio_error">Unable to play bark</string>
+    <string name="pet_silent">Ringer is silent or vibrating</string>
+</resources>

@@ -90,6 +90,49 @@ void main() {
     );
   }
 
+  test(
+    'persists metadata and clears verification only on content changes',
+    () async {
+      final verified = DateTime.utc(2026, 8, 1);
+      final item = await memoryRepository.create(
+        scope: MemoryScope.global,
+        type: MemoryType.identity,
+        content: 'Original note',
+        source: MemorySource.manual,
+        metadata: MemoryMetadata(
+          sourceConversationId: 'original-chat',
+          sourceMessageId: 'original-message',
+          importance: MemoryImportance.high,
+          stability: MemoryStability.stable,
+          lastVerifiedAt: verified,
+        ),
+      );
+      await memoryRepository.updateType(item.id, MemoryType.workflow);
+      final before = (await chatRepository.queryVisibleMemories(
+        assistantId: null,
+      )).single;
+      expect(before.metadata.toPayload(), item.metadata.toPayload());
+      expect(before.metadata.lastVerifiedAt, verified);
+      await memoryRepository.updateContent(item.id, item.content);
+      expect(
+        (await memoryRepository.readAll()).single.metadata.lastVerifiedAt,
+        verified,
+      );
+      await memoryRepository.updateContent(item.id, 'Corrected note');
+      final after = (await chatRepository.queryVisibleMemories(
+        assistantId: null,
+      )).single;
+      expect(after.content, 'Corrected note');
+      expect(after.type, MemoryType.workflow);
+      expect(after.metadata.toPayload(), {
+        'sourceConversationId': 'original-chat',
+        'sourceMessageId': 'original-message',
+        'importance': 'high',
+        'stability': 'stable',
+      });
+    },
+  );
+
   group('§18.1 item 15 relatedIds', () {
     test('linkBidirectional is idempotent', () async {
       final a = await memoryRepository.create(

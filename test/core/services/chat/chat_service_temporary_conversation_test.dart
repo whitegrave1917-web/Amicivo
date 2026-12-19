@@ -2976,6 +2976,47 @@ void main() {
   }
 
   test(
+    'non-composer send releases new entry but preserves typed draft',
+    () async {
+      final service = createService();
+      await service.init();
+      final chat = await service.createDraftConversation(
+        assistantId: 'dog',
+        reuseNewEntry: true,
+      );
+      final drafts = service.composerDrafts!;
+      await drafts.load(chat.id);
+      drafts.setInput(chat.id, const ComposerDraftInput(text: 'unsent'));
+      await drafts.flush();
+      await service.beginSendGeneration(
+        conversationId: chat.id,
+        userParts: [TextPart('rate this screenshot')],
+        modelId: 'model',
+        providerId: 'provider',
+      );
+      expect(drafts.newEntry('dog'), isNull);
+      expect((await drafts.load(chat.id)).compose.text, 'unsent');
+      // Reproduce a stale marker left by an older client.
+      drafts.registerNewEntry(chat);
+      await drafts.flush();
+      await service.close();
+      services.remove(service);
+      final restarted = createService();
+      await restarted.init();
+      final next = await restarted.createDraftConversation(
+        assistantId: 'dog',
+        reuseNewEntry: true,
+      );
+      expect(next.id, isNot(chat.id));
+      expect(
+        (await restarted.composerDrafts!.load(chat.id)).compose.text,
+        'unsent',
+      );
+      expect(await restarted.loadMessages(chat.id), hasLength(2));
+    },
+  );
+
+  test(
     'composer submission consumes only its snapshot in the message transaction',
     () async {
       final first = createService();

@@ -8,6 +8,9 @@ import '../chat/chat_service.dart';
 import 'memory_block_builder.dart';
 import 'memory_prompts.dart';
 import 'memory_repository.dart';
+import 'memory_retriever.dart';
+import 'memory_router.dart';
+import 'memory_vector_index.dart';
 import 'memory_smart_add.dart';
 import 'memory_tokenizer.dart';
 import 'memory_trace.dart';
@@ -200,6 +203,7 @@ abstract final class MemoryTools {
 
     /// When provided, `memory_update` goes through real Smart Add (§12.6).
     MemorySmartAdd? smartAdd,
+    MemoryVectorIndex? vectorIndex,
     MemoryPromptLang? promptLang,
     Future<String> Function(String prompt)? memoryLlmCall,
     String? smartAddPromptZh,
@@ -232,6 +236,8 @@ abstract final class MemoryTools {
           chatService: chatService,
           conversationId: conversationId,
           assistantId: assistant.id,
+          retriever: MemoryRetriever(chatRepository),
+          traceStep: step,
         );
         _finishToolTrace(handle, step, result: result);
         return result;
@@ -303,6 +309,11 @@ abstract final class MemoryTools {
             args: args,
             assistant: assistant,
             chatRepository: chatRepository,
+            retriever: MemoryRetriever(
+              chatRepository,
+              vectorIndex: vectorIndex,
+            ),
+            traceStep: step,
           );
         case memoryEdit:
           result = await _handleMemoryEdit(
@@ -558,6 +569,8 @@ abstract final class MemoryTools {
     required Map<String, dynamic> args,
     required Assistant assistant,
     required ChatDatabaseRepository chatRepository,
+    required MemoryRetriever retriever,
+    MemoryTraceStep? traceStep,
   }) async {
     final query = (args['query'] ?? '').toString();
     if (query.trim().isEmpty) {
@@ -576,22 +589,17 @@ abstract final class MemoryTools {
       );
     }
     final limit = (_asInt(args['limit']) ?? 10).clamp(1, 20);
-    final tokens = searchTokens(query);
-    if (tokens.isEmpty) {
-      return jsonEncode({
-        'query': query,
-        'matched': <Map<String, dynamic>>[],
-        'related': <Map<String, dynamic>>[],
-      });
-    }
-
-    final matched = await chatRepository.searchMemories(
+    final result = await retriever.retrieve(
+      MemoryRoute.explicitSearch(query, MemoryRouteTarget.globalMemory),
+      allowedTargets: const {MemoryRouteTarget.globalMemory},
+      allowPastConversationRecall: false,
       assistantId: assistant.id,
-      tokens: tokens,
-      type: type,
-      matchAll: true,
-      limit: limit,
+      memoryType: type,
+      includeAssistantMemories: true,
+      explicitLimits: retriever.config.toolLimits(limit),
     );
+    _recordHits(traceStep, result.memories, result);
+    final matched = result.memories.map((hit) => hit.source).toList();
 
     final matchedIds = {for (final e in matched) e.id};
     // relatedId → first via matched id (matched order).
@@ -626,7 +634,11 @@ abstract final class MemoryTools {
     return jsonEncode({
       'query': query,
       'matched': [
-        for (final e in matched) _entrySummary(e, includeStatus: false),
+        for (final hit in result.memories)
+          {
+            ..._entrySummary(hit.source, includeStatus: false),
+            'content': hit.text,
+          },
       ],
       'related': [
         for (final e in relatedCapped)
@@ -832,6 +844,8 @@ abstract final class MemoryTools {
     required ChatService? chatService,
     required String? conversationId,
     required String assistantId,
+    required MemoryRetriever retriever,
+    MemoryTraceStep? traceStep,
   }) async {
     final query = (args['query'] ?? '').toString();
     if (query.trim().isEmpty) {
@@ -862,16 +876,27 @@ abstract final class MemoryTools {
 
     final scoped =
         filterConversationId != null && filterConversationId.isNotEmpty;
-    final matches = await chatService.searchConversationMatches(
-      tokens: tokens,
-      limit: limit * 8,
-      conversationId: scoped ? filterConversationId : null,
-      excludeConversationId: scoped ? null : conversationId,
+    final result = await retriever.retrieve(
+      MemoryRoute.explicitSearch(query, MemoryRouteTarget.conversationHistory),
+      allowedTargets: const {MemoryRouteTarget.conversationHistory},
+      allowPastConversationRecall: true,
       assistantId: assistantId,
+      conversationId: conversationId,
+      explicitLimits: retriever.config.toolLimits(limit),
+      historyExcerpt: _snippet,
+      searchToolHistory: (tokens, candidates) =>
+          chatService.searchConversationMatches(
+            tokens: tokens,
+            limit: candidates,
+            conversationId: scoped ? filterConversationId : null,
+            excludeConversationId: scoped ? null : conversationId,
+            assistantId: assistantId,
+          ),
     );
-
+    _recordHits(traceStep, result.historySnippets, result);
     final results = <Map<String, dynamic>>[];
-    for (final m in matches) {
+    for (final hit in result.historySnippets) {
+      final m = hit.source;
       final role = m.messageRole;
       if (role != 'user' && role != 'assistant') continue;
       final content = (m.searchableText ?? '').trim();
@@ -885,7 +910,7 @@ abstract final class MemoryTools {
         if (summary != null && summary.isNotEmpty) 'summary': summary,
         'role': role,
         'date': MemoryBlockBuilder.fmtDate(m.updatedAt),
-        'snippet': _snippet(content, tokens),
+        'snippet': hit.text,
       });
       if (results.length >= limit) break;
     }
@@ -894,6 +919,30 @@ abstract final class MemoryTools {
   }
 
   // —— Schema builders ——
+
+  static void _recordHits(
+    MemoryTraceStep? step,
+    List<MemorySearchHit<Object>> hits,
+    MemorySearchResult result,
+  ) {
+    step?.setParsedJson({
+      'embeddingFailed': result.embeddingFailed,
+      'unavailableTargets': [
+        for (final target in result.unavailableTargets) target.wireName,
+      ],
+      'hits': [
+        for (final hit in hits)
+          {
+            'id': hit.id,
+            if (hit.source case final ConversationSearchMatch match)
+              'conversationId': match.conversationId,
+            'channels': [for (final channel in hit.channels) channel.name],
+            'keywordCoverage': hit.keywordCoverage,
+            'semanticScore': hit.semanticScore,
+          },
+      ],
+    });
+  }
 
   static Map<String, dynamic> _defMemoryRead(MemoryPromptLang lang) {
     final zh = lang == MemoryPromptLang.zh;
@@ -995,8 +1044,8 @@ abstract final class MemoryTools {
       'function': {
         'name': memorySearchProfile,
         'description': zh
-            ? '搜索用户的长期记忆。当对话中提供的记忆摘要不够详细、被截断（标了 mode="summary"），或需要查找某个特定信息时使用。按关键词匹配，多个关键词之间是「且」关系。'
-            : 'Search the user\'s long-term memory. Use when the in-conversation memory summary is incomplete, truncated (mode="summary"), or you need a specific fact. Keyword match; multiple keywords are ANDed.',
+            ? '搜索用户的长期记忆。当对话中提供的记忆摘要不够详细、被截断（标了 mode="summary"），或需要查找某个特定信息时使用。按相关性返回结果。'
+            : 'Search the user\'s long-term memory. Use when the in-conversation memory summary is incomplete, truncated (mode="summary"), or you need a specific fact. Results are ranked by relevance.',
         'parameters': {
           'type': 'object',
           'properties': {

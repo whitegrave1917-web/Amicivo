@@ -164,7 +164,15 @@ class ComposerDraftStore extends ChangeNotifier {
     _ids.addAll(ids.map((row) => row.read<String>('id')));
     final rows = await _db
         .customSelect(
-          'SELECT id, payload FROM extension_entity_rows WHERE kind = ?',
+          // Older non-composer sends could leave an already used chat here.
+          // Preset messages have no model, so keep preset-only entries.
+          '''
+          SELECT id, payload FROM extension_entity_rows AS e WHERE kind = ?
+          AND NOT EXISTS (
+            SELECT 1 FROM message_rows AS m WHERE m.conversation_id = e.owner_id
+            AND m.role = 'assistant' AND m.model_id IS NOT NULL
+          )
+          ''',
           variables: [const Variable(entryKind)],
         )
         .get();
@@ -246,6 +254,16 @@ class ComposerDraftStore extends ChangeNotifier {
   Conversation? newEntry(String? assistantId, {String? groupChatId}) =>
       _entries[entryId(assistantId, groupChatId: groupChatId)];
   bool isNewEntry(String id) => _entries.values.any((entry) => entry.id == id);
+
+  void forgetNewEntry(String id) {
+    _entries.removeWhere((_, entry) => entry.id == id);
+  }
+
+  Future<void> removeNewEntryInTransaction(String id) => _db.customStatement(
+    'DELETE FROM extension_entity_rows WHERE kind = ? AND owner_id = ?',
+    [entryKind, id],
+  );
+
   void registerNewEntry(Conversation conversation) {
     _entries.removeWhere((_, entry) => entry.id == conversation.id);
     _entries[entryIdFor(conversation)] = conversation.copyWith();
@@ -663,10 +681,7 @@ class ComposerDraftStore extends ChangeNotifier {
         }
       }
     }
-    await _db.customStatement(
-      'DELETE FROM extension_entity_rows WHERE kind = ? AND owner_id = ?',
-      [entryKind, submission.conversationId],
-    );
+    await removeNewEntryInTransaction(submission.conversationId);
     await _db.customStatement(
       '''
       INSERT OR IGNORE INTO extension_entity_rows(kind,id,sort_order,owner_id,payload,updated_at)
@@ -695,7 +710,7 @@ class ComposerDraftStore extends ChangeNotifier {
         }
       }
       await _removeCommittedSubmission(draft, preserveEdit: preserveEdit);
-      _entries.removeWhere((_, entry) => entry.id == submission.conversationId);
+      forgetNewEntry(submission.conversationId);
     }
     _changed(draft);
     await flush();

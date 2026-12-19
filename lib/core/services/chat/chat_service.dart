@@ -4120,6 +4120,9 @@ class ChatService extends ChangeNotifier {
       draftSubmission: draftSubmission,
       uiContext: uiContext,
     );
+    if (draftSubmission == null) {
+      _repo.composerDrafts.forgetNewEntry(conversationId);
+    }
     await _publishGenerationBegin(result);
     return result;
   });

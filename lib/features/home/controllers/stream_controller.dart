@@ -1637,6 +1637,7 @@ class GenerationContext {
     this.contextUsageConfiguration,
     this.contextUsageRevision,
     this.imageContext,
+    this.memoryRecall,
     required this.userImagePaths,
     required this.providerKey,
     required this.modelId,
@@ -1665,6 +1666,7 @@ class GenerationContext {
   final Object? contextUsageConfiguration;
   final int? contextUsageRevision;
   final RequestImageContext? imageContext;
+  final ({String userId, String text})? memoryRecall;
   final List<String> userImagePaths;
   final String providerKey;
   final String modelId;

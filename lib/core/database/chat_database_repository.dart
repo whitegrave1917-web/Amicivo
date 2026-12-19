@@ -226,6 +226,9 @@ class ChatDatabaseRepository {
 
   final AppDatabase _db;
 
+  /// Connection shared with the device-local memory vector cache.
+  AppDatabase get database => _db;
+
   /// The recycle bin, when one is installed for this database: the delete paths
   /// stage what they remove through it before committing.
   final RecycleService? recycle;
@@ -909,6 +912,7 @@ class ChatDatabaseRepository {
       final snapshot = sqlite.sqlite3.open(destinationPath);
       try {
         final info = _validateRawSnapshot(snapshot);
+        snapshot.execute('DROP TABLE IF EXISTS memory_embedding_cache;');
         GenUiDerivedSchema.rebuildExportIndex(snapshot);
         return info;
       } finally {
@@ -972,6 +976,7 @@ class ChatDatabaseRepository {
       }
       database.execute('BEGIN IMMEDIATE;');
       try {
+        database.execute('DROP TABLE IF EXISTS memory_embedding_cache;');
         for (final sql in MessageTimelineIndex.discardStatements) {
           database.execute(sql);
         }
@@ -3834,6 +3839,7 @@ ORDER BY m.message_order DESC LIMIT 20
     String? conversationId,
     String? excludeConversationId,
     String? assistantId,
+    bool includeUnassignedAssistant = true,
     Set<String> excludedConversationIds = const {},
   }) {
     return _observer.measure(
@@ -3846,6 +3852,7 @@ ORDER BY m.message_order DESC LIMIT 20
         conversationId: conversationId,
         excludeConversationId: excludeConversationId,
         assistantId: assistantId,
+        includeUnassignedAssistant: includeUnassignedAssistant,
         excludedConversationIds: excludedConversationIds,
       ),
       resultCount: (rows) => rows.length,
@@ -3860,6 +3867,7 @@ ORDER BY m.message_order DESC LIMIT 20
     String? conversationId,
     String? excludeConversationId,
     String? assistantId,
+    required bool includeUnassignedAssistant,
     required Set<String> excludedConversationIds,
   }) async {
     final cleanTokens = tokens
@@ -3887,7 +3895,9 @@ ORDER BY m.message_order DESC LIMIT 20
         scopeArgs.add(Variable<String>(excludeConversationId));
       }
       if (assistantId != null && assistantId.isNotEmpty) {
-        scopeSql += ' AND (c.assistant_id = ? OR c.assistant_id IS NULL)';
+        scopeSql += includeUnassignedAssistant
+            ? ' AND (c.assistant_id = ? OR c.assistant_id IS NULL)'
+            : ' AND c.assistant_id = ?';
         scopeArgs.add(Variable<String>(assistantId));
       }
       if (excludedConversationIds.isNotEmpty) {
@@ -5460,6 +5470,9 @@ ORDER BY m.message_order DESC LIMIT 20
         );
         if (draftSubmission != null) {
           await composerDrafts.consumeInTransaction(draftSubmission);
+        } else if (composerDrafts.isNewEntry(conversation.id)) {
+          // A screenshot starts a real turn without submitting the composer.
+          await composerDrafts.removeNewEntryInTransaction(conversation.id);
         }
         return (
           conversation: persisted,

@@ -304,6 +304,14 @@ final class BusinessKeyRegistry {
       KeyPolicy.synced,
       PolicyReason.newDeviceConfiguration,
     ),
+    'memory_router_prompt_en_v1': KeyRule(
+      KeyPolicy.synced,
+      PolicyReason.newDeviceConfiguration,
+    ),
+    'memory_router_prompt_zh_v1': KeyRule(
+      KeyPolicy.synced,
+      PolicyReason.newDeviceConfiguration,
+    ),
     'memory_gate_prompt_en_v1': KeyRule(
       KeyPolicy.synced,
       PolicyReason.newDeviceConfiguration,
@@ -342,6 +350,50 @@ final class BusinessKeyRegistry {
     ),
     'memory_model_thinking_enabled_v1': KeyRule(
       KeyPolicy.synced,
+      PolicyReason.newDeviceConfiguration,
+    ),
+    'memory_embedding_model_v1': KeyRule(
+      KeyPolicy.deviceLocal,
+      PolicyReason.deviceViewState,
+    ),
+    'memory_recall_detailed_v1': KeyRule(
+      KeyPolicy.deviceLocal,
+      PolicyReason.deviceViewState,
+    ),
+    'memory_router_model_v1': KeyRule(
+      KeyPolicy.synced,
+      PolicyReason.newDeviceConfiguration,
+    ),
+    'borzoi_scale_v1': KeyRule(
+      KeyPolicy.deviceLocal,
+      PolicyReason.newDeviceConfiguration,
+    ),
+    'borzoi_duration_v1': KeyRule(
+      KeyPolicy.deviceLocal,
+      PolicyReason.newDeviceConfiguration,
+    ),
+    'borzoi_bark_v1': KeyRule(
+      KeyPolicy.deviceLocal,
+      PolicyReason.newDeviceConfiguration,
+    ),
+    'borzoi_ask_v1': KeyRule(
+      KeyPolicy.deviceLocal,
+      PolicyReason.newDeviceConfiguration,
+    ),
+    'borzoi_explain_v1': KeyRule(
+      KeyPolicy.deviceLocal,
+      PolicyReason.newDeviceConfiguration,
+    ),
+    'borzoi_translate_v1': KeyRule(
+      KeyPolicy.deviceLocal,
+      PolicyReason.newDeviceConfiguration,
+    ),
+    'borzoi_rating_prompt_v1': KeyRule(
+      KeyPolicy.deviceLocal,
+      PolicyReason.newDeviceConfiguration,
+    ),
+    'memory_router_timeout_seconds_v1': KeyRule(
+      KeyPolicy.deviceLocal,
       PolicyReason.newDeviceConfiguration,
     ),
     'memory_model_v1': KeyRule(
@@ -2125,6 +2177,9 @@ final class BusinessSettingsRouter {
             'streamOutput',
             'searchEnabled',
             'enableMemory',
+            'injectMemoryProfile',
+            'injectCoreMemory',
+            'autoRecallLongTermMemory',
             // Read as a fallback for allowPastConversationRecall in old backups.
             'enableRecentChatsReference',
             'autoOrganizeMemory',
@@ -2143,6 +2198,8 @@ final class BusinessSettingsRouter {
             'maxTokens',
             'recentChatsSummaryMessageCount',
             'memoryOrganizeEveryNTurns',
+            'coreMemoryMaxItems',
+            'coreMemoryTokenBudget',
           },
           maps: const {'reasoning'},
           lists: const {

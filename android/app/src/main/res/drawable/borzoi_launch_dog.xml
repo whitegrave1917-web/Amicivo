@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- First 46x32 frame from assets/borzoi/idle.png, cropped to its ink and centered. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="288dp" android:height="288dp"
+    android:viewportWidth="72" android:viewportHeight="72">
+    <path android:fillColor="#FFF1D9" android:pathData="M32,28h5v1h-5z M30,29h9v1h-9z M31,30h3v1h-3z M35,30h3v1h-3z M31,31h2v1h-2z M36,31h1v1h-1z M31,32h3v1h-3z M35,32h3v1h-3z M39,32h1v1h-1z M30,33h2v1h-2z M34,33h4v1h-4z M29,34h11v1h-11z M45,34h1v1h-1z M29,35h7v1h-7z M37,35h3v1h-3z M44,35h2v1h-2z M28,36h7v1h-7z M36,36h9v1h-9z M28,37h6v1h-6z M35,37h10v1h-10z M27,38h6v1h-6z M34,38h10v1h-10z M27,39h5v1h-5z M35,39h2v1h-2z M39,39h2v1h-2z M43,39h1v1h-1z M26,40h5v1h-5z M35,40h2v1h-2z M39,40h2v1h-2z M43,40h1v1h-1z M26,41h4v1h-4z M35,41h2v1h-2z M39,41h2v1h-2z M26,42h3v1h-3z M28,43h1v1h-1z" />
+    <path android:fillColor="#482534" android:pathData="M32,27h5v1h-5z M30,28h2v1h-2z M37,28h2v1h-2z M29,29h1v1h-1z M39,29h1v1h-1z M28,30h1v1h-1z M34,30h1v1h-1z M38,30h1v1h-1z M40,30h1v1h-1z M27,31h1v1h-1z M30,31h1v1h-1z M33,31h1v1h-1z M35,31h1v1h-1z M37,31h1v1h-1z M39,31h1v1h-1z M41,31h1v1h-1z M27,32h1v1h-1z M30,32h1v1h-1z M34,32h1v1h-1z M38,32h1v1h-1z M40,32h1v1h-1z M42,32h1v1h-1z M27,33h1v1h-1z M29,33h1v1h-1z M40,33h1v1h-1z M42,33h1v1h-1z M45,33h1v1h-1z M28,34h1v1h-1z M40,34h2v1h-2z M44,34h1v1h-1z M46,34h1v1h-1z M28,35h1v1h-1z M36,35h1v1h-1z M40,35h4v1h-4z M46,35h1v1h-1z M27,36h1v1h-1z M35,36h1v1h-1z M45,36h1v1h-1z M27,37h1v1h-1z M34,37h1v1h-1z M45,37h1v1h-1z M26,38h1v1h-1z M33,38h1v1h-1z M44,38h1v1h-1z M26,39h1v1h-1z M32,39h1v1h-1z M44,39h1v1h-1z M25,40h1v1h-1z M31,40h1v1h-1z M33,40h2v1h-2z M37,40h2v1h-2z M41,40h2v1h-2z M44,40h1v1h-1z M25,41h1v1h-1z M30,41h1v1h-1z M34,41h1v1h-1z M37,41h2v1h-2z M41,41h1v1h-1z M43,41h1v1h-1z M25,42h1v1h-1z M29,42h1v1h-1z M35,42h2v1h-2z M39,42h2v1h-2z M25,43h3v1h-3z M29,43h1v1h-1z M26,44h3v1h-3z" />
+    <path android:fillColor="#D7AD9A" android:pathData="M29,30h2v1h-2z M39,30h1v1h-1z M28,31h2v1h-2z M40,31h1v1h-1z M28,32h2v1h-2z M41,32h1v1h-1z M28,33h1v1h-1z M41,33h1v1h-1z M33,39h2v1h-2z M37,39h2v1h-2z M41,39h2v1h-2z" />
+    <path android:fillColor="#FF977C" android:pathData="M32,33h2v1h-2z M38,33h2v1h-2z" />
+    <path android:fillColor="#FFFFFF" android:pathData="M34,31h1v1h-1z M38,31h1v1h-1z" />
+</vector>

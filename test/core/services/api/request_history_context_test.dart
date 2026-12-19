@@ -206,6 +206,184 @@ String wireResponse(
 }
 
 void main() {
+  test(
+    'Claude separates memory and replaces it without moving tool results',
+    () async {
+      final requests = <Map<String, dynamic>>[];
+      var toolsRun = 0;
+      final client = MockClient((request) async {
+        requests.add(jsonDecode(request.body) as Map<String, dynamic>);
+        return http.Response(
+          wireResponse('claude', requests.length == 1, false),
+          200,
+        );
+      });
+      addTearDown(client.close);
+      final history = RequestHistoryContext(
+        currentUserId: 'current',
+        targetMessageId: 'reply',
+        isCancelled: () => false,
+        beforeRequest: (_, _, _) async => toolsRun == 0
+            ? null
+            : [
+                {
+                  'role': 'user',
+                  'content': 'first',
+                  imageContextOwnerKey: 'old',
+                },
+                {
+                  'role': 'user',
+                  'content': 'second',
+                  imageContextOwnerKey: 'current',
+                  userMemoryTextKey: 'new memory',
+                },
+              ],
+      );
+      await history
+          .run(
+            () => sendClaudeStream(
+              client,
+              ProviderConfig(
+                id: 'claude',
+                name: 'Claude',
+                enabled: true,
+                apiKey: 'test',
+                baseUrl: 'https://example.test/v1',
+                providerType: ProviderKind.claude,
+              ),
+              'claude-sonnet-4',
+              [
+                {
+                  'role': 'user',
+                  'content': 'first',
+                  historySourceKey: 'old',
+                  userMemoryTextKey: 'old memory',
+                },
+                {
+                  'role': 'user',
+                  'content': 'second',
+                  historySourceKey: 'current',
+                },
+              ],
+              stream: false,
+              onToolCall: (name, arguments, {toolCallId}) async {
+                toolsRun++;
+                return 'tool output';
+              },
+            ),
+          )
+          .drain<void>();
+      expect(toolsRun, 1);
+      expect(requests, hasLength(2));
+      final first = requests.first['messages'] as List;
+      expect(first[0]['content'], [
+        {'type': 'text', 'text': 'old memory'},
+        {'type': 'text', 'text': 'first'},
+      ]);
+      final next = requests.last['messages'] as List;
+      expect(next[0]['content'], [
+        {'type': 'text', 'text': 'first'},
+      ]);
+      expect(next[1]['content'], [
+        {'type': 'text', 'text': 'new memory'},
+        {'type': 'text', 'text': 'second'},
+      ]);
+      expect(next[2]['content'][0]['id'], 'call-1');
+      expect(next[3]['content'][0]['tool_use_id'], 'call-1');
+      expect(jsonEncode(requests), isNot(contains(userMemoryTextKey)));
+    },
+  );
+
+  for (final stream in [false, true]) {
+    test(
+      'Gemini separates memory and preserves function pairing (stream=$stream)',
+      () async {
+        final requests = <Map<String, dynamic>>[];
+        var toolsRun = 0;
+        final client = MockClient((request) async {
+          requests.add(jsonDecode(request.body) as Map<String, dynamic>);
+          return http.Response(
+            wireResponse('google', requests.length == 1, stream),
+            200,
+          );
+        });
+        addTearDown(client.close);
+        final history = RequestHistoryContext(
+          currentUserId: 'current',
+          targetMessageId: 'reply',
+          isCancelled: () => false,
+          beforeRequest: (_, _, _) async => toolsRun == 0
+              ? null
+              : [
+                  {
+                    'role': 'user',
+                    'content': 'first',
+                    imageContextOwnerKey: 'old',
+                  },
+                  {
+                    'role': 'user',
+                    'content': 'second',
+                    imageContextOwnerKey: 'current',
+                    userMemoryTextKey: 'new memory',
+                  },
+                ],
+        );
+        await history
+            .run(
+              () => sendGoogleGeminiStream(
+                client,
+                ProviderConfig(
+                  id: 'google',
+                  name: 'Gemini',
+                  enabled: true,
+                  apiKey: 'test',
+                  baseUrl: 'https://example.test/v1',
+                  providerType: ProviderKind.google,
+                ),
+                'gemini-2.5-pro',
+                [
+                  {
+                    'role': 'user',
+                    'content': 'first',
+                    historySourceKey: 'old',
+                    userMemoryTextKey: 'old memory',
+                  },
+                  {
+                    'role': 'user',
+                    'content': 'second',
+                    historySourceKey: 'current',
+                  },
+                ],
+                stream: stream,
+                onToolCall: (name, arguments, {toolCallId}) async {
+                  toolsRun++;
+                  return 'tool output';
+                },
+              ),
+            )
+            .drain<void>();
+        expect(toolsRun, 1);
+        expect(requests, hasLength(2));
+        final first = requests.first['contents'] as List;
+        expect(first[0]['parts'], [
+          {'text': 'old memory'},
+          {'text': 'first'},
+        ]);
+        final next = requests.last['contents'] as List;
+        expect(next[0]['parts'], [
+          {'text': 'first'},
+        ]);
+        expect(next[1]['parts'], [
+          {'text': 'new memory'},
+          {'text': 'second'},
+        ]);
+        expect(next[2]['parts'][0]['functionCall']['id'], 'call-1');
+        expect(next[3]['parts'][0]['functionResponse']['id'], 'call-1');
+        expect(jsonEncode(requests), isNot(contains(userMemoryTextKey)));
+      },
+    );
+  }
+
   TestWidgetsFlutterBinding.ensureInitialized();
   test(
     'nested summary detaches history and image scopes, then restores the caller',
@@ -239,6 +417,170 @@ void main() {
       await history.run(() => images.run(parent)).drain<void>();
     },
   );
+
+  test(
+    'Responses moves independent memory during a live tool continuation',
+    () async {
+      final requests = <Map<String, dynamic>>[];
+      var toolsRun = 0;
+      final client = MockClient((request) async {
+        requests.add(jsonDecode(request.body) as Map<String, dynamic>);
+        return http.Response(
+          wireResponse('responses', requests.length == 1, false),
+          200,
+        );
+      });
+      addTearDown(client.close);
+      final history = RequestHistoryContext(
+        currentUserId: 'current',
+        targetMessageId: 'reply',
+        isCancelled: () => false,
+        beforeRequest: (body, project, overflow) async {
+          if (toolsRun == 0) return null;
+          return [
+            {'role': 'user', 'content': 'OLD', imageContextOwnerKey: 'old'},
+            {
+              'role': 'user',
+              'content': 'NEW MEMORY',
+              imageContextOwnerKey: 'current',
+              responsesMemoryItemKey: true,
+            },
+            {
+              'role': 'user',
+              'content': 'CURRENT',
+              imageContextOwnerKey: 'current',
+            },
+          ];
+        },
+      );
+      final config = ProviderConfig(
+        id: 'custom',
+        name: 'custom',
+        enabled: true,
+        apiKey: 'test',
+        baseUrl: 'https://custom.example/v1',
+        useResponseApi: true,
+      );
+      await history
+          .run(
+            () => sendOpenAIStream(
+              client,
+              config,
+              'unknown-model',
+              [
+                {
+                  'role': 'user',
+                  'content': 'OLD MEMORY',
+                  historySourceKey: 'old',
+                  responsesMemoryItemKey: true,
+                },
+                {'role': 'user', 'content': 'OLD', historySourceKey: 'old'},
+                {
+                  'role': 'user',
+                  'content': 'CURRENT',
+                  historySourceKey: 'current',
+                },
+              ],
+              stream: false,
+              onToolCall: (name, args, {toolCallId}) async {
+                toolsRun++;
+                return 'ALREADY_EXECUTED';
+              },
+            ),
+          )
+          .drain<void>();
+      expect(toolsRun, 1);
+      expect(requests, hasLength(2));
+      final first = jsonEncode(requests.first['input']);
+      final next = jsonEncode(requests.last['input']);
+      expect(first, contains('OLD MEMORY'));
+      expect(first, isNot(contains('_kelivo_')));
+      expect(next, contains('NEW MEMORY'));
+      expect(next, isNot(contains('OLD MEMORY')));
+      expect(next, contains('ALREADY_EXECUTED'));
+      expect(next, contains('call-1'));
+      expect(next, isNot(contains('_kelivo_')));
+    },
+  );
+
+  test('Chat Completions moves memory during tool continuation', () async {
+    final requests = <Map<String, dynamic>>[];
+    var toolsRun = 0;
+    final client = MockClient((request) async {
+      requests.add(jsonDecode(request.body) as Map<String, dynamic>);
+      return http.Response(
+        wireResponse('chat', requests.length == 1, false),
+        200,
+      );
+    });
+    addTearDown(client.close);
+    final history = RequestHistoryContext(
+      currentUserId: 'current',
+      targetMessageId: 'reply',
+      isCancelled: () => false,
+      beforeRequest: (body, project, overflow) async => toolsRun == 0
+          ? null
+          : [
+              {'role': 'user', 'content': 'OLD', imageContextOwnerKey: 'old'},
+              {
+                'role': 'user',
+                'content': 'NEW MEMORY',
+                imageContextOwnerKey: 'current',
+                responsesMemoryItemKey: true,
+              },
+              {
+                'role': 'user',
+                'content': 'CURRENT',
+                imageContextOwnerKey: 'current',
+              },
+            ],
+    );
+    final config = ProviderConfig(
+      id: 'openai',
+      name: 'OpenAI',
+      enabled: true,
+      apiKey: 'test',
+      baseUrl: 'https://api.ofox.ai/v1',
+      useResponseApi: false,
+    );
+    await history
+        .run(
+          () => sendOpenAIStream(
+            client,
+            config,
+            'gpt-4o',
+            [
+              {
+                'role': 'user',
+                'content': 'OLD MEMORY',
+                historySourceKey: 'old',
+                responsesMemoryItemKey: true,
+              },
+              {'role': 'user', 'content': 'OLD', historySourceKey: 'old'},
+              {
+                'role': 'user',
+                'content': 'CURRENT',
+                historySourceKey: 'current',
+              },
+            ],
+            stream: false,
+            onToolCall: (name, args, {toolCallId}) async {
+              toolsRun++;
+              return 'ALREADY_EXECUTED';
+            },
+          ),
+        )
+        .drain<void>();
+    expect(requests, hasLength(2));
+    final first = jsonEncode(requests.first['messages']);
+    final next = jsonEncode(requests.last['messages']);
+    expect(first, contains('OLD MEMORY'));
+    expect(next, contains('NEW MEMORY'));
+    expect(next, isNot(contains('OLD MEMORY')));
+    expect(next, contains('ALREADY_EXECUTED'));
+    expect(next, contains('call-1'));
+    expect(next, isNot(contains('_kelivo_')));
+  });
 
   for (final streaming in [false, true]) {
     test(

@@ -150,6 +150,7 @@ class MemoryProviderV2 extends ChangeNotifier {
     required String content,
     required MemorySource source,
     List<String> relatedIds = const [],
+    MemoryMetadata metadata = const MemoryMetadata(),
   }) async {
     final entry = await repository.create(
       scope: scope,
@@ -158,9 +159,18 @@ class MemoryProviderV2 extends ChangeNotifier {
       content: content,
       source: source,
       relatedIds: relatedIds,
+      metadata: metadata,
     );
     await _refreshAfterWrite();
     return entry;
+  }
+
+  Future<void> updateManualImportance(
+    String id,
+    MemoryImportance? value,
+  ) async {
+    await repository.updateManualImportance(id, value);
+    await _refreshAfterWrite();
   }
 
   Future<MemoryEntry?> updateContent(String id, String content) async {

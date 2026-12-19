@@ -212,9 +212,12 @@ void main() {
           // Start on the tab under test, without laying out basic settings.
           await settings.setMobileAssistantEditTabOrder(['memory']);
           final otherId = await ap.addAssistant(name: 'Other');
+          expect(ap.getById(otherId)!.injectCoreMemory, isTrue);
           for (final id in [_assistantId, otherId]) {
             await ap.updateAssistant(
-              ap.getById(id)!.copyWith(enableMemory: true),
+              ap
+                  .getById(id)!
+                  .copyWith(enableMemory: true, useLegacyMemorySelection: true),
             );
           }
 

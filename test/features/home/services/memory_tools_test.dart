@@ -15,6 +15,7 @@ import 'package:Cuplivo/core/providers/memory_provider_v2.dart';
 import 'package:Cuplivo/core/providers/settings_provider.dart';
 import 'package:Cuplivo/core/services/chat/chat_service.dart';
 import 'package:Cuplivo/core/services/mcp/mcp_tool_service.dart';
+import 'package:Cuplivo/core/services/memory/memory_lifecycle_logs.dart';
 import 'package:Cuplivo/core/services/memory/memory_prompts.dart';
 import 'package:Cuplivo/core/services/memory/memory_repository.dart';
 import 'package:Cuplivo/core/services/memory/memory_tools.dart';
@@ -57,6 +58,7 @@ void main() {
   late ChatDatabaseRepository chatRepository;
   late MemoryRepository memoryRepository;
   late Directory tempDir;
+  late MemoryLifecycleLogs logs;
   late PathProviderPlatform previousPathProvider;
 
   setUp(() async {
@@ -73,7 +75,8 @@ void main() {
     final businessRepository = BusinessRepository(database);
     preferences = BusinessPreferences(businessRepository);
     chatRepository = ChatDatabaseRepository(database);
-    memoryRepository = MemoryRepository(preferences);
+    logs = MemoryLifecycleLogs(directory: () async => tempDir);
+    memoryRepository = MemoryRepository(preferences, lifecycleLogs: logs);
     await chatRepository.ensureReady();
     await preferences.load();
 
@@ -83,6 +86,8 @@ void main() {
   });
 
   tearDown(() async {
+    // Drain queued writes before removing this test's directory.
+    await logs.read();
     PathProviderPlatform.instance = previousPathProvider;
     await database.close();
     if (await tempDir.exists()) {
@@ -788,6 +793,7 @@ void main() {
 
       final raw = await call(MemoryTools.memorySearchProfile, {
         'query': 'Hub Flutter performance',
+        'type': 'workflow',
       });
       final payload = decode(raw!);
       final matched = payload['matched'] as List;

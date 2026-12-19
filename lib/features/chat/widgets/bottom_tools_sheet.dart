@@ -40,6 +40,7 @@ const Key sessionSkillsKey = ValueKey<String>('bottom-tools-session-skills');
 class BottomToolsSheet extends StatelessWidget {
   const BottomToolsSheet({
     super.key,
+    this.onBorzoi,
     this.onCamera,
     this.onPhotos,
     this.onUpload,
@@ -51,6 +52,7 @@ class BottomToolsSheet extends StatelessWidget {
     this.members,
   });
 
+  final VoidCallback? onBorzoi;
   final VoidCallback? onCamera;
   final VoidCallback? onPhotos;
   final VoidCallback? onUpload;
@@ -215,6 +217,12 @@ class BottomToolsSheet extends StatelessWidget {
           icon: Lucide.Paperclip,
           label: l10n.bottomToolsSheetUpload,
           onTap: onUpload,
+        ),
+      if (onBorzoi != null)
+        roundedAction(
+          icon: Icons.pets_outlined,
+          label: l10n.borzoiTitle,
+          onTap: onBorzoi,
         ),
     ];
     if (actions.isEmpty) return const [];

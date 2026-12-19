@@ -7,6 +7,7 @@ import 'package:Cuplivo/core/providers/settings_provider.dart';
 import 'package:Cuplivo/core/models/image_context.dart';
 import 'package:Cuplivo/core/models/native_compaction.dart';
 import 'package:Cuplivo/core/services/api/request_image_context.dart';
+import 'package:Cuplivo/core/services/api/request_history_context.dart';
 import 'package:Cuplivo/core/services/logging/context_log_models.dart';
 import 'package:Cuplivo/core/utils/token_estimator.dart';
 import 'package:Cuplivo/features/home/services/context_assembly.dart';
@@ -25,6 +26,19 @@ Map<String, dynamic> tagged(
 };
 
 void main() {
+  test('Claude preview counts memory and preserves it for history rebuild', () {
+    final preview = ContextAssemblyPreview.fromApiMessages(
+      apiMessages: [
+        {'role': 'user', 'content': 'question', userMemoryTextKey: 'memory'},
+      ],
+      tools: [],
+      mcpToolNames: {},
+      images: [],
+    );
+    expect(preview.memoryText, 'memory');
+    expect(preview.historyText, contains('question'));
+    expect(preview.apiMessages.single[userMemoryTextKey], 'memory');
+  });
   test(
     'native window counts retained content without counting opaque state',
     () {

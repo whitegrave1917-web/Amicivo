@@ -59,6 +59,9 @@ Future<String?> readContextMemorySnapshotHash({
     lang: settings.resolvedMemoryPromptLang,
     maxItems: settings.memoryInjectionMaxItems,
     fullInjectionTypes: assistant.memoryFullInjectionTypes,
+    includeProfile: assistant.injectMemoryProfile,
+    coreLimit: assistant.coreMemoryLimit,
+    coreTokenBudget: assistant.coreMemoryTokenBudget,
   );
   return snapshot.isEmpty ? null : snapshot.hash;
 }

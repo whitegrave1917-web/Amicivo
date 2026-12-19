@@ -133,6 +133,10 @@ class MainActivity : FlutterActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+            // Flutter starts on the same artwork; do not crossfade the two surfaces.
+            splashScreen.setOnExitAnimationListener { it.remove() }
+        }
         forwardCachedProcessTextLaunch(reusedEngine, savedInstanceState, intent, processTextChannel)
         (kelivo.engine.plugins.get(FlutterLocalNotificationsPlugin::class.java) as? FlutterLocalNotificationsPlugin)?.let {
             forwardCachedNotificationLaunch(reusedEngine, savedInstanceState, intent, it)
@@ -156,6 +160,53 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        val petChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "cuplivo/borzoi")
+        borzoiChannel = petChannel
+        BorzoiService.channel = petChannel
+        petChannel.setMethodCallHandler { call, result ->
+                if (call.method == "importBark") {
+                    writableFileExecutor.execute {
+                        val ok = BorzoiService.importBark(applicationContext)
+                        runOnUiThread { result.success(ok) }
+                    }
+                } else if (call.method == "previewBark") {
+                    sampleBark?.release()
+                    sampleBark = BorzoiService.playBark(this, bark = call.arguments as? String)
+                    result.success(null)
+                } else if (call.method == "reaction") {
+                    val session = call.argument<String>("session")
+                    val caption = call.argument<String>("caption")
+                    if (session != null && caption != null) {
+                        BorzoiService.react?.invoke(session, caption, call.argument<Int>("level") ?: 0,
+                            call.argument<Boolean>("sound") == true, call.argument<String>("bark"),
+                            call.argument<String>("fullText") ?: caption,
+                            call.argument<Int>("duration") ?: 6200)
+                    }
+                    result.success(null)
+                } else if (call.method != "start") {
+                    result.notImplemented()
+                } else if (borzoiPending) {
+                    result.error("busy", null, null)
+                } else {
+                    borzoiSession = call.argument<String>("session")
+                    borzoiScale = call.argument<Int>("scale") ?: 100
+                    try {
+                        borzoiPending = true
+                        if (android.provider.Settings.canDrawOverlays(this)) {
+                            requestBorzoiCapture()
+                        } else {
+                            startActivityForResult(Intent(
+                                android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                Uri.parse("package:$packageName")
+                            ), 48401)
+                        }
+                        result.success(null)
+                    } catch (e: Exception) {
+                        borzoiPending = false
+                        result.error("permission", null, null)
+                    }
+                }
+            }
         // open_filex clears its handler on Activity detach but only registers
         // it on engine creation. Rebind the retained plugin for each new host.
         openFileChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "open_file")
@@ -289,6 +340,12 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
+        if (BorzoiService.channel === borzoiChannel) {
+            BorzoiService.channel = null
+            stopService(Intent(this, BorzoiService::class.java))
+        }
+        sampleBark?.release()
+        borzoiChannel?.setMethodCallHandler(null)
         highRefreshRate.dispose()
         super.onDestroy()
     }
@@ -306,7 +363,39 @@ class MainActivity : FlutterActivity() {
          super.onRequestPermissionsResult(requestCode, permissions, grantResults)
      }
 
+    private var sampleBark: android.media.MediaPlayer? = null
+    private var borzoiChannel: MethodChannel? = null
+    private var borzoiPending = false
+    private var borzoiSession: String? = null
+    private var borzoiScale = 100
+
+    private fun requestBorzoiCapture() {
+        val manager = getSystemService(android.media.projection.MediaProjectionManager::class.java)
+        startActivityForResult(requireNotNull(manager).createScreenCaptureIntent(), 48402)
+    }
+
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (borzoiPending && requestCode in 48401..48402) {
+            borzoiPending = false
+            try {
+                if (requestCode == 48401) {
+                    if (!android.provider.Settings.canDrawOverlays(this)) {
+                        android.widget.Toast.makeText(this, R.string.pet_permission, 1).show()
+                        return
+                    }
+                    requestBorzoiCapture()
+                    borzoiPending = true
+                } else if (resultCode == Activity.RESULT_OK && data != null) {
+                    val service = Intent(this, BorzoiService::class.java)
+                        .putExtra("grant", data).putExtra("session", borzoiSession)
+                        .putExtra("scale", borzoiScale)
+                    androidx.core.content.ContextCompat.startForegroundService(this, service)
+                }
+            } catch (e: Exception) {
+                android.widget.Toast.makeText(this, R.string.pet_error, 1).show()
+            }
+            return
+        }
         if (workspacePlugin?.onActivityResult(requestCode, resultCode, data) == true) return
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode != CREATE_DOCUMENT_REQUEST_CODE) {

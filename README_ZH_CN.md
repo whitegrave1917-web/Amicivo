@@ -1,3 +1,14 @@
+# Amicivo 🐾
+
+[English](README.md) · 基于 [Cuplivo 6.0](https://github.com/cuplivo/cuplivo/tree/da61772e4f279a47279645e6578bc222c3c31524) 的个人分支
+
+- **记忆召回** — 可单独配置判断是否需要召回的模型，检索长期记忆和历史对话，在回复旁查看召回详情。
+- **安卓猎狼犬桌宠** — 在支持看图的聊天中选择「＋ → 放狗」。单击截图评价，双击摸头，长按可提问、解释或翻译屏幕。截图会发送给当前模型并保留在聊天记录中。
+
+下方保留 Cuplivo 原始说明，下载链接指向上游版本。源码默认沿用上游安卓包名，如需与 Cuplivo 并存，请在构建时使用独立包名。
+
+---
+
 <div align="center">
 
 <img src="assets/app_icon.png" alt="Cuplivo" width="112" />

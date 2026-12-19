@@ -7,6 +7,7 @@ import 'package:Cuplivo/core/models/api_keys.dart';
 import 'package:Cuplivo/core/providers/model_provider.dart';
 import 'package:Cuplivo/core/providers/settings_provider.dart';
 import 'package:Cuplivo/core/services/api/embedding/embedding_api_service.dart';
+import 'package:Cuplivo/core/services/memory/memory_vector_index.dart';
 import 'package:Cuplivo/core/services/api/providers/google_vertex.dart';
 
 class _Server {
@@ -67,6 +68,77 @@ void main() {
 
   setUp(() async => server = await _Server.start());
   tearDown(() => server.close());
+
+  test('index fingerprint tracks effective embedding configuration', () {
+    final config = _cfg('https://example.test/v1', ProviderKind.openai);
+    String fingerprint(ProviderConfig provider, {int dimensions = 2}) =>
+        MemoryEmbeddingModel.provider(
+          provider: provider,
+          modelId: 'embed-model',
+          version: '1',
+          dimensions: dimensions,
+        ).fingerprint;
+
+    final original = fingerprint(config);
+    expect(fingerprint(config.copyWith(apiKey: 'rotated')), original);
+    expect(
+      fingerprint(config.copyWith(baseUrl: 'https://other.test/v1')),
+      isNot(original),
+    );
+    expect(
+      fingerprint(config.copyWith(providerType: ProviderKind.google)),
+      isNot(original),
+    );
+    expect(fingerprint(config, dimensions: 3), isNot(original));
+  });
+
+  test(
+    'native dimensions probe and validate vectors without sending an override',
+    () async {
+      final config = _cfg(server.origin, ProviderKind.openai);
+      var returned = <double>[1, 2, 3];
+      server.respond = (_) => {
+        'data': [
+          {'index': 0, 'embedding': returned},
+        ],
+      };
+      const timeout = Duration(seconds: 5);
+      final dimensions = await MemoryEmbeddingModel.detectDimensions(
+        config,
+        'embed-model',
+        timeout,
+      );
+      expect(dimensions, 3);
+      expect(server.requests.single.body.containsKey('dimensions'), isFalse);
+
+      MemoryEmbeddingDimensionMismatch? mismatch;
+      MemoryEmbeddingModel model(String revision, {bool native = true}) =>
+          MemoryEmbeddingModel.provider(
+            provider: config,
+            modelId: 'embed-model',
+            version: revision,
+            dimensions: dimensions,
+            nativeDimensions: native,
+            onDimensionMismatch: (error) => mismatch = error,
+          );
+      expect(model('').fingerprint, isNot(model('v2').fingerprint));
+      expect(
+        model('v2').fingerprint,
+        isNot(model('v2', native: false).fingerprint),
+      );
+      expect(await model('').embed(['query'], EmbeddingTask.query, timeout), [
+        returned,
+      ]);
+      expect(server.requests.last.body.containsKey('dimensions'), isFalse);
+      returned = [1, 2];
+      await expectLater(
+        model('').embed(['query'], EmbeddingTask.query, timeout),
+        throwsA(isA<MemoryEmbeddingDimensionMismatch>()),
+      );
+      expect(mismatch?.expected, 3);
+      expect(mismatch?.actual, 2);
+    },
+  );
 
   test('OpenAI-compatible batches inputs and keeps index order', () async {
     server.respond = (body) {

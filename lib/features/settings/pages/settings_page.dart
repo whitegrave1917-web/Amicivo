@@ -17,6 +17,7 @@ import '../../workspace/pages/workspace_settings_page.dart';
 import '../../assistant/pages/assistant_settings_page.dart';
 import 'about_page.dart';
 import 'memory_settings_page.dart';
+import 'borzoi_settings_page.dart';
 import 'tts_services_page.dart';
 import 'tool_schema_settings_page.dart';
 import 'sponsor_page.dart';
@@ -333,6 +334,15 @@ class SettingsPage extends StatelessWidget {
                 },
               ),
               _iosDivider(context),
+              if (defaultTargetPlatform == TargetPlatform.android) ...[
+                _iosNavRow(
+                  context,
+                  icon: LucideIcons.dog,
+                  label: l10n.borzoiSettings,
+                  onTap: () => BorzoiSettingsPage.open(context),
+                ),
+                _iosDivider(context),
+              ],
               if (DeviceLocalTools.phoneControlSupported) ...[
                 _iosNavRow(
                   context,

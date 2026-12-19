@@ -32,6 +32,7 @@ import '../../../core/services/browser/browser_tools_service.dart';
 import '../../../core/services/mcp/mcp_tool_service.dart';
 import '../../../core/services/memory/memory_pipeline.dart';
 import '../../../core/services/memory/memory_tools.dart';
+import '../../../core/services/memory/memory_embedding_index_owner.dart';
 import '../../../core/services/search/search_tool_service.dart';
 import '../../../core/services/search/web_fetch_service.dart';
 import '../../../core/services/search/web_fetch_tool_service.dart';
@@ -1408,7 +1409,16 @@ class ToolHandlerService {
 
     final temporary =
         chatService?.isTemporaryConversation(conversationId) ?? false;
+    MemoryEmbeddingIndexOwner? indexOwner;
+    if (name == MemoryTools.memorySearchProfile) {
+      try {
+        indexOwner = contextProvider.read<MemoryEmbeddingIndexOwner?>();
+      } on ProviderNotFoundException {
+        // Keyword search is available without an index owner.
+      }
+    }
     return MemoryTools.handle(
+      vectorIndex: indexOwner?.index,
       name: name,
       args: args,
       assistant: assistant,

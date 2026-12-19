@@ -165,6 +165,7 @@ class _ClockGeneration extends MessageGenerationService {
     required String modelId,
     required String? assistantId,
     List<ChatMessage>? messagesOverride,
+    ({String userId, String text})? memoryRecall,
   }) => super.previewContextAssembly(
     fixedContextStart: fixedContextStart,
     promptTime: promptTime ?? wallClock,
@@ -175,6 +176,7 @@ class _ClockGeneration extends MessageGenerationService {
     modelId: modelId,
     assistantId: assistantId,
     messagesOverride: messagesOverride,
+    memoryRecall: memoryRecall,
   );
 }
 

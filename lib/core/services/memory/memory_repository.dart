@@ -4,6 +4,7 @@ import '../../database/business_data.dart';
 import '../../models/memory_entry.dart';
 import '../../models/user_profile_field.dart';
 import '../json_blob_store.dart';
+import 'memory_lifecycle_logs.dart';
 
 class MemoryCreateDraft {
   const MemoryCreateDraft({
@@ -12,6 +13,7 @@ class MemoryCreateDraft {
     required this.type,
     required this.content,
     required this.source,
+    this.metadata = const MemoryMetadata(),
     this.relatedIds = const <String>[],
     this.migrationId,
   });
@@ -21,6 +23,7 @@ class MemoryCreateDraft {
   final MemoryType type;
   final String content;
   final MemorySource source;
+  final MemoryMetadata metadata;
   final List<String> relatedIds;
   final String? migrationId;
 }
@@ -38,7 +41,27 @@ class MemoryCreateManyResult {
 /// [BusinessPreferences] → [BusinessRepository.synchronizeEntities], so
 /// payload and derived typed columns stay in the same transaction.
 class MemoryRepository extends JsonBlobStore<MemoryEntry> {
-  MemoryRepository(super.preferences);
+  MemoryRepository(super.preferences, {MemoryLifecycleLogs? lifecycleLogs})
+    : _lifecycleLogs = lifecycleLogs ?? MemoryLifecycleLogs.instance;
+
+  final MemoryLifecycleLogs _lifecycleLogs;
+
+  void _recordMutation(String action, String id, {MemoryEntry? entry}) {
+    _lifecycleLogs.record(
+      'write',
+      action,
+      fields: {
+        'memoryId': id,
+        if (entry != null) ...{
+          'scope': entry.scope.name,
+          if (entry.assistantId != null) 'assistantId': entry.assistantId,
+          'source': entry.source.name,
+          'entryUpdatedAt': entry.updatedAt.toUtc().toIso8601String(),
+          'entryContentHash': MemoryLifecycleLogs.textHash(entry.content),
+        },
+      },
+    );
+  }
 
   // Share the copy transaction's lock, including across repository instances.
   @override
@@ -66,6 +89,7 @@ class MemoryRepository extends JsonBlobStore<MemoryEntry> {
     required MemoryType type,
     required String content,
     required MemorySource source,
+    MemoryMetadata metadata = const MemoryMetadata(),
     List<String> relatedIds = const [],
   }) {
     return runExclusive(() async {
@@ -82,12 +106,14 @@ class MemoryRepository extends JsonBlobStore<MemoryEntry> {
         status: MemoryStatus.active,
         content: content,
         source: source,
+        metadata: metadata,
         relatedIds: List<String>.of(relatedIds),
         createdAt: now,
         updatedAt: now,
       );
       all.add(entry);
       await writeAll(all);
+      _recordMutation('created', entry.id, entry: entry);
       return entry;
     });
   }
@@ -128,6 +154,7 @@ class MemoryRepository extends JsonBlobStore<MemoryEntry> {
 
       final now = DateTime.now().toUtc();
       var created = 0;
+      final newEntries = <MemoryEntry>[];
       var skipped = 0;
       var changed = false;
       for (final draft in drafts) {
@@ -166,6 +193,7 @@ class MemoryRepository extends JsonBlobStore<MemoryEntry> {
           status: MemoryStatus.active,
           content: draft.content,
           source: draft.source,
+          metadata: draft.metadata,
           relatedIds: List<String>.of(draft.relatedIds),
           migrationIds: migrationId == null
               ? const <String>[]
@@ -174,6 +202,7 @@ class MemoryRepository extends JsonBlobStore<MemoryEntry> {
           updatedAt: now,
         );
         all.add(entry);
+        newEntries.add(entry);
         contentIndexes[contentKey] = all.length - 1;
         if (migrationId != null) knownMigrationIds.add(migrationId);
         created++;
@@ -181,24 +210,83 @@ class MemoryRepository extends JsonBlobStore<MemoryEntry> {
       }
 
       if (changed) await writeAll(all);
+      for (final entry in newEntries) {
+        _recordMutation('created', entry.id, entry: entry);
+      }
       return MemoryCreateManyResult(created: created, skipped: skipped);
     });
   }
 
-  Future<MemoryEntry?> updateContent(String id, String content) {
+  Future<MemoryEntry?> updateManualImportance(
+    String id,
+    MemoryImportance? value,
+  ) {
+    return runExclusive(() async {
+      final all = await readAll();
+      final index = all.indexWhere((entry) => entry.id == id);
+      if (index < 0) return null;
+      final current = all[index];
+      if (current.metadata.manualImportance == value) return current;
+      final updated = current.copyWith(
+        metadata: current.metadata.withManualImportance(value),
+      );
+      all[index] = updated;
+      await writeAll(all);
+      _recordMutation('importanceChanged', id, entry: updated);
+      return updated;
+    });
+  }
+
+  Future<MemoryEntry?> updateContent(String id, String content) =>
+      _updateContent(id, content);
+
+  Future<MemoryEntry?> applyClassifiedContent(
+    String id,
+    String content, {
+    required MemoryMetadata classification,
+    MemoryEntry? expected,
+  }) => _updateContent(
+    id,
+    content,
+    expected: expected,
+    classification: classification,
+  );
+
+  Future<MemoryEntry?> _updateContent(
+    String id,
+    String content, {
+    MemoryEntry? expected,
+    MemoryMetadata? classification,
+  }) {
     return runExclusive(() async {
       final all = await readAll();
       final index = all.indexWhere((entry) => entry.id == id);
       if (index == -1) return null;
-      final updated = all[index].copyWith(
+      final current = all[index];
+      if (expected != null && !_matchesExpected(current, expected)) return null;
+      var updated = current.copyWith(
         content: content,
         updatedAt: DateTime.now().toUtc(),
       );
+      if (classification != null) {
+        updated = updated.copyWith(
+          metadata: updated.metadata.withClassification(classification),
+        );
+      }
       all[index] = updated;
       await writeAll(all);
+      _recordMutation('contentUpdated', id, entry: updated);
       return updated;
     });
   }
+
+  static bool _matchesExpected(MemoryEntry current, MemoryEntry expected) =>
+      current.status == MemoryStatus.active &&
+      current.scope == expected.scope &&
+      current.assistantId == expected.assistantId &&
+      current.type == expected.type &&
+      current.content == expected.content &&
+      current.updatedAt == expected.updatedAt;
 
   Future<MemoryEntry?> updateType(String id, MemoryType type) {
     return runExclusive(() async {
@@ -211,6 +299,7 @@ class MemoryRepository extends JsonBlobStore<MemoryEntry> {
       );
       all[index] = updated;
       await writeAll(all);
+      _recordMutation('typeUpdated', id, entry: updated);
       return updated;
     });
   }
@@ -248,16 +337,22 @@ class MemoryRepository extends JsonBlobStore<MemoryEntry> {
       );
       all[index] = updated;
       await writeAll(all);
+      _recordMutation('scopeUpdated', id, entry: updated);
       return updated;
     });
   }
 
   /// Soft-delete (model `memory_delete` / CONFLICT). Also strips reverse
   /// `relatedIds` references from every other entry in the same write (D-25).
-  Future<bool> archive(String id) {
+  Future<bool> archive(String id, {MemoryEntry? expected}) {
     return runExclusive(() async {
       final all = await readAll();
       final index = all.indexWhere((entry) => entry.id == id);
+      if (index >= 0 &&
+          expected != null &&
+          !_matchesExpected(all[index], expected)) {
+        return false;
+      }
       if (index == -1) return false;
       if (all[index].status == MemoryStatus.archived) {
         _stripReverseRelatedIds(all, id);
@@ -270,6 +365,7 @@ class MemoryRepository extends JsonBlobStore<MemoryEntry> {
       );
       _stripReverseRelatedIds(all, id);
       await writeAll(all);
+      _recordMutation('archived', id, entry: all[index]);
       return true;
     });
   }
@@ -285,6 +381,7 @@ class MemoryRepository extends JsonBlobStore<MemoryEntry> {
         updatedAt: DateTime.now().toUtc(),
       );
       await writeAll(all);
+      _recordMutation('restored', id, entry: all[index]);
       return true;
     });
   }
@@ -299,6 +396,7 @@ class MemoryRepository extends JsonBlobStore<MemoryEntry> {
       if (all.length == before) return false;
       _stripReverseRelatedIds(all, id);
       await writeAll(all);
+      _recordMutation('deleted', id);
       return true;
     });
   }
@@ -308,6 +406,10 @@ class MemoryRepository extends JsonBlobStore<MemoryEntry> {
       if (ids.isEmpty) return 0;
       final remove = ids.toSet();
       final all = await readAll();
+      final removedIds = [
+        for (final entry in all)
+          if (remove.contains(entry.id)) entry.id,
+      ];
       final before = all.length;
       all.removeWhere((entry) => remove.contains(entry.id));
       final deleted = before - all.length;
@@ -316,6 +418,9 @@ class MemoryRepository extends JsonBlobStore<MemoryEntry> {
         _stripReverseRelatedIds(all, id);
       }
       await writeAll(all);
+      for (final id in removedIds) {
+        _recordMutation('deleted', id);
+      }
       return deleted;
     });
   }
@@ -344,7 +449,14 @@ class MemoryRepository extends JsonBlobStore<MemoryEntry> {
         all[indexB] = entryB.copyWith(relatedIds: [...entryB.relatedIds, a]);
         changed = true;
       }
-      if (changed) await writeAll(all);
+      if (changed) {
+        await writeAll(all);
+        _lifecycleLogs.record(
+          'write',
+          'linked',
+          fields: {'memoryId': a, 'relatedMemoryId': b},
+        );
+      }
     });
   }
 
@@ -367,6 +479,9 @@ class MemoryRepository extends JsonBlobStore<MemoryEntry> {
         _stripReverseRelatedIds(all, id);
       }
       await writeAll(all);
+      for (final id in orphanIds) {
+        _recordMutation('orphanDeleted', id);
+      }
       return orphanIds.length;
     });
   }
@@ -398,6 +513,11 @@ class MemoryRepository extends JsonBlobStore<MemoryEntry> {
         fields[index] = next;
       }
       await _writeProfileFields(fields);
+      _lifecycleLogs.record(
+        'write',
+        'profileWritten',
+        fields: {'profileKey': key, 'source': source.name},
+      );
     });
   }
 
@@ -408,6 +528,11 @@ class MemoryRepository extends JsonBlobStore<MemoryEntry> {
       fields.removeWhere((field) => field.key == key);
       if (fields.length == before) return false;
       await _writeProfileFields(fields);
+      _lifecycleLogs.record(
+        'write',
+        'profileCleared',
+        fields: {'profileKey': key},
+      );
       return true;
     });
   }

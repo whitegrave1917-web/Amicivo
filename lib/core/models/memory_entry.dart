@@ -8,6 +8,100 @@ enum MemoryStatus { active, archived }
 
 enum MemorySource { manual, tool, extracted, distilled }
 
+enum MemoryImportance { low, normal, high }
+
+enum MemoryStability { stable, variable, temporary }
+
+/// Optional facts about a memory. Source IDs identify its original evidence
+/// and may outlive the conversation. They are not database foreign keys.
+class MemoryMetadata {
+  const MemoryMetadata({
+    this.sourceConversationId,
+    this.sourceMessageId,
+    this.importance,
+    this.manualImportance,
+    this.stability,
+    this.lastVerifiedAt,
+  });
+
+  final String? sourceConversationId;
+  final String? sourceMessageId;
+  final MemoryImportance? importance;
+  final MemoryImportance? manualImportance;
+  MemoryImportance? get effectiveImportance => manualImportance ?? importance;
+  final MemoryStability? stability;
+  final DateTime? lastVerifiedAt;
+
+  Map<String, dynamic> toPayload() => {
+    if (sourceConversationId != null)
+      'sourceConversationId': sourceConversationId,
+    if (sourceMessageId != null) 'sourceMessageId': sourceMessageId,
+    if (importance != null) 'importance': importance!.name,
+    if (manualImportance != null) 'manualImportance': manualImportance!.name,
+    if (stability != null) 'stability': stability!.name,
+    if (lastVerifiedAt != null)
+      'lastVerifiedAt': lastVerifiedAt!.microsecondsSinceEpoch,
+  };
+
+  static MemoryMetadata fromPayload(Object? value) {
+    if (value is! Map) return const MemoryMetadata();
+    return MemoryMetadata(
+      sourceConversationId: _readId(value['sourceConversationId']),
+      sourceMessageId: _readId(value['sourceMessageId']),
+      importance: _readEnum(MemoryImportance.values, value['importance']),
+      manualImportance: _readEnum(
+        MemoryImportance.values,
+        value['manualImportance'],
+      ),
+      stability: _readEnum(MemoryStability.values, value['stability']),
+      lastVerifiedAt: switch (value['lastVerifiedAt']) {
+        final int micros when micros.abs() <= 8640000000000000000 =>
+          DateTime.fromMicrosecondsSinceEpoch(micros, isUtc: true),
+        _ => null,
+      },
+    );
+  }
+
+  static String? _readId(Object? value) =>
+      value is String && value.trim().isNotEmpty ? value : null;
+
+  static T? _readEnum<T extends Enum>(List<T> values, Object? name) {
+    for (final value in values) {
+      if (value.name == name) return value;
+    }
+    return null;
+  }
+
+  MemoryMetadata withManualImportance(MemoryImportance? value) =>
+      MemoryMetadata(
+        sourceConversationId: sourceConversationId,
+        sourceMessageId: sourceMessageId,
+        importance: importance,
+        manualImportance: value,
+        stability: stability,
+        lastVerifiedAt: lastVerifiedAt,
+      );
+
+  MemoryMetadata withoutVerification() => MemoryMetadata(
+    sourceConversationId: sourceConversationId,
+    sourceMessageId: sourceMessageId,
+    importance: importance,
+    manualImportance: manualImportance,
+    stability: stability,
+  );
+
+  /// The organizer can suggest labels, while provenance and verification
+  /// come from the application or the user.
+  MemoryMetadata withClassification(MemoryMetadata labels) => MemoryMetadata(
+    sourceConversationId: sourceConversationId,
+    sourceMessageId: sourceMessageId,
+    importance: labels.importance ?? importance,
+    manualImportance: manualImportance,
+    stability: labels.stability ?? stability,
+    lastVerifiedAt: lastVerifiedAt,
+  );
+}
+
 class MemoryEntry {
   final String id;
   final MemoryScope scope;
@@ -16,6 +110,7 @@ class MemoryEntry {
   final MemoryStatus status;
   final String content;
   final MemorySource source;
+  final MemoryMetadata metadata;
   final List<String> relatedIds;
   final List<String> migrationIds;
   final DateTime createdAt;
@@ -29,6 +124,7 @@ class MemoryEntry {
     this.status = MemoryStatus.active,
     required this.content,
     this.source = MemorySource.manual,
+    this.metadata = const MemoryMetadata(),
     this.relatedIds = const <String>[],
     this.migrationIds = const <String>[],
     required this.createdAt,
@@ -43,6 +139,7 @@ class MemoryEntry {
     MemoryStatus? status,
     String? content,
     MemorySource? source,
+    MemoryMetadata? metadata,
     List<String>? relatedIds,
     List<String>? migrationIds,
     DateTime? createdAt,
@@ -56,6 +153,11 @@ class MemoryEntry {
     status: status ?? this.status,
     content: content ?? this.content,
     source: source ?? this.source,
+    metadata:
+        metadata ??
+        (content != null && content != this.content
+            ? this.metadata.withoutVerification()
+            : this.metadata),
     relatedIds: relatedIds ?? this.relatedIds,
     migrationIds: migrationIds ?? this.migrationIds,
     createdAt: createdAt ?? this.createdAt,
@@ -70,6 +172,8 @@ class MemoryEntry {
     'status': statusToString(status),
     'content': content,
     'source': sourceToString(source),
+    if (metadata.toPayload() case final values when values.isNotEmpty)
+      'metadata': values,
     'relatedIds': relatedIds,
     if (migrationIds.isNotEmpty) 'migrationIds': migrationIds,
     'createdAt': createdAt.microsecondsSinceEpoch,
@@ -86,6 +190,7 @@ class MemoryEntry {
       status: statusFromString((json['status'] as String?) ?? 'active'),
       content: json['content'] as String,
       source: sourceFromString((json['source'] as String?) ?? 'manual'),
+      metadata: MemoryMetadata.fromPayload(json['metadata']),
       relatedIds:
           (json['relatedIds'] as List?)?.cast<String>() ?? const <String>[],
       migrationIds:

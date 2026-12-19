@@ -1,3 +1,4 @@
+import 'chat_memory_recall_card.dart';
 import '../services/conversation_find_service.dart';
 import '../models/selection_session.dart';
 import 'conversation_find_highlights.dart';
@@ -1376,6 +1377,7 @@ class ChatMessageWidget extends StatefulWidget {
   final Assistant? author;
   final bool showUserAvatar;
   final bool showTokenStats;
+  final bool showMemoryRecall;
   final VoidCallback? onRegenerate;
   final VoidCallback? onRetryWithoutImages;
   final VoidCallback? onResend;
@@ -1449,6 +1451,7 @@ class ChatMessageWidget extends StatefulWidget {
     this.author,
     this.showUserAvatar = true,
     this.showTokenStats = true,
+    this.showMemoryRecall = false,
     this.onRegenerate,
     this.onRetryWithoutImages,
     this.onResend,
@@ -3599,6 +3602,12 @@ class _ChatMessageWidgetState extends State<ChatMessageWidget> {
               const FileProcessingIndicator(),
               const SizedBox(height: 8),
             ],
+            if (widget.showMemoryRecall)
+              ChatMemoryRecallCard(
+                key: ValueKey(widget.message.id),
+                conversationId: widget.message.conversationId,
+                replyId: widget.message.id,
+              ),
             ...() {
               final find = ConversationFindHighlights.of(context);
               final target = find?.current;

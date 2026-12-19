@@ -33,7 +33,7 @@ import 'package:flutter/foundation.dart'
     show kIsWeb, mapEquals, ValueListenable;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart'
-    show MissingPluginException, Clipboard, ClipboardData;
+    show MissingPluginException, Clipboard, ClipboardData, MethodChannel;
 import '../../../shared/widgets/desktop_file_drop_target.dart';
 import 'package:provider/provider.dart';
 import '../../../l10n/app_localizations.dart';
@@ -55,6 +55,10 @@ import '../../../core/providers/quick_phrase_provider.dart';
 import '../../../core/providers/instruction_injection_provider.dart';
 import '../../../core/providers/world_book_provider.dart';
 import '../../../core/models/quick_phrase.dart';
+import 'dart:typed_data';
+import '../../../utils/app_directories.dart';
+import '../../settings/pages/borzoi_settings_page.dart';
+import '../services/borzoi_capture.dart';
 import '../../../core/models/chat_input_data.dart';
 import '../../../core/models/compress_context_options.dart';
 import '../../../core/services/android_process_text.dart';
@@ -547,6 +551,103 @@ class _HomePageState extends State<HomePage>
   // Lifecycle
   // ============================================================================
 
+  static const _petChannel = MethodChannel('cuplivo/borzoi');
+  late final _pet = BorzoiCapture(
+    destination: () => mounted ? _controller.borzoiTarget : null,
+    directory: AppDirectories.getUploadDirectory,
+    send: _controller.sendBorzoi,
+  );
+
+  bool _bark = true;
+
+  Future<void> _showPetReaction(BorzoiReaction reaction) async {
+    try {
+      await _petChannel.invokeMethod<void>('reaction', {
+        'session': reaction.session,
+        'caption': reaction.rated
+            ? '🐾 ${reaction.level}/5 · ${reaction.caption}'
+            : reaction.caption,
+        'level': reaction.rated ? reaction.level : -1,
+        'sound': _bark,
+        'fullText': reaction.fullText,
+        'duration': context.read<SettingsProvider>().borzoiDuration,
+        'bark': context.read<SettingsProvider>().borzoiBark.name,
+      });
+    } catch (_) {
+      // The Android overlay can be dismissed before a response arrives.
+    }
+  }
+
+  Future<void> _openBorzoi() async {
+    final labels = AppLocalizations.of(context)!;
+    final target = _controller.borzoiTarget;
+    if (target == null) {
+      showAppSnackBar(context, message: labels.borzoiVision);
+      return;
+    }
+    final approved = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(labels.borzoiTitle),
+        scrollable: true,
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              '${target.provider} · ${target.model}\n\n${labels.borzoiNotice}',
+            ),
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              title: Text(labels.borzoiRules),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () => editBorzoiRules(ctx),
+            ),
+            StatefulBuilder(
+              builder: (_, refresh) => SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: Text(labels.borzoiSound),
+                subtitle: Text(labels.borzoiVolume),
+                secondary: IconButton(
+                  tooltip: labels.borzoiSample,
+                  icon: const Icon(Icons.play_circle_outline),
+                  onPressed: () async {
+                    await previewBark(
+                      context.read<SettingsProvider>().borzoiBark,
+                    );
+                  },
+                ),
+                value: _bark,
+                onChanged: (value) => refresh(() => _bark = value),
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: Text(MaterialLocalizations.of(ctx).cancelButtonLabel),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: Text(labels.borzoiTitle),
+          ),
+        ],
+      ),
+    );
+    if (!mounted || approved != true || target != _controller.borzoiTarget) {
+      return;
+    }
+    try {
+      await _petChannel.invokeMethod<void>('start', {
+        'session': _pet.bind(target),
+        'scale': context.read<SettingsProvider>().borzoiScale,
+      });
+    } catch (_) {
+      _pet.clear();
+      if (mounted) showAppSnackBar(context, message: labels.borzoiError);
+    }
+  }
+
   @override
   void initState() {
     super.initState();
@@ -565,6 +666,31 @@ class _HomePageState extends State<HomePage>
       scrollController: _scrollController,
       readHomeRoute: () => _homeRoute,
     );
+    if (PlatformUtils.isAndroid) {
+      _controller.petCapture = _pet;
+      _controller.onPetReaction = _showPetReaction;
+      _petChannel.setMethodCallHandler((call) async {
+        if (!mounted || call.method != 'capture') return 'failed';
+        final args = call.arguments as Map;
+        final mode = BorzoiMode.values
+            .where((m) => m.name == args['mode'])
+            .firstOrNull;
+        final question = (args['question'] as String? ?? '').trim();
+        if (mode == null || (mode == BorzoiMode.ask && question.isEmpty)) {
+          return 'failed';
+        }
+        return _pet.receive(
+          args['session'] as String,
+          args['jpeg'] as Uint8List,
+          mode.request(
+            AppLocalizations.of(context)!,
+            context.read<SettingsProvider>().petPrompt(mode),
+            question,
+          ),
+          evaluate: mode == BorzoiMode.rate,
+        );
+      });
+    }
     // The coordinator is provided above this page so the tool handler can read
     // it from its own context; only the page can start a turn, so it attaches
     // itself here and detaches in `dispose`. A page mounted without one (a
@@ -669,6 +795,12 @@ class _HomePageState extends State<HomePage>
 
   @override
   void dispose() {
+    if (PlatformUtils.isAndroid) {
+      _controller.petCapture = null;
+      _controller.onPetReaction = null;
+      _petChannel.setMethodCallHandler(null);
+      _pet.clear();
+    }
     unawaited(_navigationSub?.cancel());
     try {
       WidgetsBinding.instance.removeObserver(this);
@@ -2567,6 +2699,12 @@ class _HomePageState extends State<HomePage>
             return SafeArea(
               top: false,
               child: BottomToolsSheet(
+                onBorzoi: PlatformUtils.isAndroid
+                    ? () async {
+                        await Navigator.of(ctx).maybePop();
+                        if (mounted) await _openBorzoi();
+                      }
+                    : null,
                 onPhotos: () {
                   Navigator.of(ctx).maybePop();
                   _controller.onPickPhotos();

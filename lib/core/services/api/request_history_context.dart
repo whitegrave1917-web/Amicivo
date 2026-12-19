@@ -7,6 +7,46 @@ import '../../models/token_usage.dart';
 
 const historySourceKey = '_kelivo_history_source';
 const toolSourceKey = '_kelivo_tool_source';
+const responsesMemoryItemKey = '_kelivo_responses_memory';
+const userMemoryTextKey = '_kelivo_user_memory';
+
+/// Keeps memory on its original user turn while leaving tool results intact.
+/// The block marker is used only when replacing history during a request.
+Map<String, dynamic> updateUserMemoryBlock(
+  Map<String, dynamic> message,
+  String? memory, {
+  bool gemini = false,
+}) {
+  if (message['role'] != 'user') return message;
+  final field = gemini ? 'parts' : 'content';
+  final content = message[field];
+  if (content is List &&
+      content.any(
+        (block) =>
+            block is Map &&
+            (block['type'] == 'tool_result' ||
+                block.containsKey('functionResponse')),
+      )) {
+    return message;
+  }
+  final hadMemory =
+      content is List &&
+      content.any((block) => block is Map && block[userMemoryTextKey] == true);
+  if (memory == null && !hadMemory) return message;
+  return {
+    ...message,
+    field: [
+      if (memory != null)
+        {if (!gemini) 'type': 'text', 'text': memory, userMemoryTextKey: true},
+      if (content is List)
+        ...content.where(
+          (block) => block is! Map || block[userMemoryTextKey] != true,
+        ),
+      if (content is String && content.isNotEmpty)
+        {if (!gemini) 'type': 'text', 'text': content},
+    ],
+  };
+}
 
 enum HistoryWireFormat { chatCompletions, responses, claude, google }
 
@@ -113,6 +153,9 @@ class RequestHistoryContext {
     if (id == null) return;
     for (final item in output) {
       item.putIfAbsent(historySourceKey, () => id);
+      if (source[responsesMemoryItemKey] == true) {
+        item[responsesMemoryItemKey] = true;
+      }
     }
   }
 
@@ -162,7 +205,14 @@ class RequestHistoryContext {
     final groups = <String, List<Map<String, dynamic>>>{};
     final suffix = <Map<String, dynamic>>[];
     final originalUsers = <String, Map>{};
+    final hasReplacementMemory =
+        (format == HistoryWireFormat.responses ||
+            format == HistoryWireFormat.chatCompletions) &&
+        replacement.any((message) => message[responsesMemoryItemKey] == true);
     for (final item in original) {
+      if (hasReplacementMemory && item[responsesMemoryItemKey] == true) {
+        continue;
+      }
       final source = item[historySourceKey];
       if (source is String) {
         if (item['role'] == 'user' && !source.startsWith('context-summary:')) {
@@ -184,7 +234,15 @@ class RequestHistoryContext {
     final system = <String>[];
     for (final message in replacement) {
       final owner = message[imageContextOwnerKey]?.toString();
-      if (message['role'] == 'system' &&
+      if ((format == HistoryWireFormat.responses ||
+              format == HistoryWireFormat.chatCompletions) &&
+          message[responsesMemoryItemKey] == true) {
+        next.add({
+          ..._textMessage(message),
+          if (owner != null) historySourceKey: owner,
+          responsesMemoryItemKey: true,
+        });
+      } else if (message['role'] == 'system' &&
           format != HistoryWireFormat.chatCompletions) {
         system.add(message['content']?.toString() ?? '');
       } else if (message[nativeCompactionMessageKey] case final Map value) {
@@ -268,7 +326,22 @@ class RequestHistoryContext {
         }
         next.add(carried);
       } else if (owner != null && groups.containsKey(owner)) {
-        if (emitted.add(owner)) next.addAll(groups[owner]!);
+        if (emitted.add(owner)) {
+          final group = groups[owner]!;
+          next.addAll(
+            (format == HistoryWireFormat.claude ||
+                        format == HistoryWireFormat.google) &&
+                    message['role'] == 'user'
+                ? group.map(
+                    (item) => updateUserMemoryBlock(
+                      item,
+                      message[userMemoryTextKey] as String?,
+                      gemini: format == HistoryWireFormat.google,
+                    ),
+                  )
+                : group,
+          );
+        }
       } else if (owner == null || owner.startsWith('context-summary:')) {
         next.add({
           ..._textMessage(message),
@@ -541,6 +614,7 @@ class RequestHistoryContext {
             (() {
               final item = Map<String, dynamic>.from(raw)
                 ..remove(historySourceKey)
+                ..remove(responsesMemoryItemKey)
                 ..remove(nativeCompactionWireKey)
                 ..remove(carriedWireKey)
                 ..remove(carriedTextOnlyKey)
@@ -551,7 +625,9 @@ class RequestHistoryContext {
                   item[field] = [
                     for (final part in item[field] as List)
                       if (part is Map)
-                        Map<String, dynamic>.from(part)..remove(toolSourceKey)
+                        (Map<String, dynamic>.from(part)
+                          ..remove(toolSourceKey)
+                          ..remove(userMemoryTextKey))
                       else
                         part,
                   ];

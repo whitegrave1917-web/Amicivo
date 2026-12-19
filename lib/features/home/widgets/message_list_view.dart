@@ -2684,6 +2684,7 @@ class _MessageListViewState extends State<MessageListView> {
   }) {
     final currentIdx = availableVersions.indexOf(selectedVersion);
     return ChatMessageWidget(
+      showMemoryRecall: message.role == 'assistant',
       timelineStorage: _timelineStorage.putIfAbsent(
         message.id,
         PageStorageBucket.new,

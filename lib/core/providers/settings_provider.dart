@@ -1,3 +1,4 @@
+import '../models/memory_embedding_settings.dart';
 import '../services/media/fal_model_catalog.dart';
 import '../services/media/replicate_models.dart';
 import '../services/media/modelscope_models.dart';
@@ -95,6 +96,10 @@ enum DesktopMessageNavButtonsMode {
 enum MobileMessageNavButtonsMode { always, scroll, never }
 
 enum ChatMathFont { standard, stixTwo }
+
+enum BorzoiMode { rate, ask, explain, translate }
+
+enum BorzoiBark { recorded, pixel, custom }
 
 enum TokenFooterPlacement { corner, below }
 
@@ -200,6 +205,13 @@ class SettingsProvider extends ChangeNotifier {
       'translate_generation_thinking_enabled_v1';
   static const String _ocrGenerationThinkingEnabledKey =
       'ocr_generation_thinking_enabled_v1';
+  static const String _memoryEmbeddingKey = 'memory_embedding_model_v1';
+  static const String _memoryRecallDetailedKey = 'memory_recall_detailed_v1';
+  static const String _memoryRouterModelKey = 'memory_router_model_v1';
+  static const String _borzoiPromptKey = 'borzoi_rating_prompt_v1';
+  static const String _borzoiBarkKey = 'borzoi_bark_v1';
+  static const String _memoryRouterTimeoutKey =
+      'memory_router_timeout_seconds_v1';
   static const String _memoryModelKey = 'memory_model_v1';
   static const String _memoryModelThinkingEnabledKey =
       'memory_model_thinking_enabled_v1';
@@ -210,6 +222,8 @@ class SettingsProvider extends ChangeNotifier {
   static const String _legacyMemoryPromptEnKey = 'memory_legacy_prompt_en_v1';
   static const String _memoryRulesPromptZhKey = 'memory_rules_prompt_zh_v1';
   static const String _memoryRulesPromptEnKey = 'memory_rules_prompt_en_v1';
+  static const String _memoryRouterPromptZhKey = 'memory_router_prompt_zh_v1';
+  static const String _memoryRouterPromptEnKey = 'memory_router_prompt_en_v1';
   static const String _memoryGatePromptZhKey = 'memory_gate_prompt_zh_v1';
   static const String _memoryGatePromptEnKey = 'memory_gate_prompt_en_v1';
   static const String _memoryExtractPromptZhKey = 'memory_extract_prompt_zh_v1';
@@ -1082,6 +1096,43 @@ class SettingsProvider extends ChangeNotifier {
         prefs.getBool(_ocrGenerationThinkingEnabledKey) ?? false;
 
     // memory system v1 (§4.2)
+    _memoryEmbedding = null;
+    try {
+      final stored = prefs.getString(_memoryEmbeddingKey);
+      _memoryEmbedding = readMemoryEmbeddingSettings(
+        jsonDecode(stored ?? 'null'),
+      );
+    } on FormatException {
+      // Ignore malformed imported preferences.
+    }
+    _memoryRecallDetailed = prefs.getBool(_memoryRecallDetailedKey) ?? false;
+    final routerSelection = prefs.getString(_memoryRouterModelKey);
+    final scale = prefs.getInt('borzoi_scale_v1');
+    final duration = prefs.getInt('borzoi_duration_v1');
+    if (borzoiScales.contains(scale)) _borzoiScale = scale!;
+    if (borzoiDurations.contains(duration)) _borzoiDuration = duration!;
+    for (final mode in BorzoiMode.values.skip(1)) {
+      _petPrompts[mode] = prefs.getString('borzoi_${mode.name}_v1') ?? '';
+    }
+    _borzoiPrompt = prefs.getString(_borzoiPromptKey) ?? '';
+    _borzoiBark = BorzoiBark.values.firstWhere(
+      (item) => item.name == prefs.getString(_borzoiBarkKey),
+      orElse: () => BorzoiBark.recorded,
+    );
+    _memoryRouterTimeoutSeconds = _clampMemoryRouterTimeout(
+      prefs.getInt(_memoryRouterTimeoutKey) ??
+          defaultMemoryRouterTimeoutSeconds,
+    );
+    final routerSeparator = routerSelection?.indexOf('::') ?? -1;
+    _memoryRouterSelection =
+        routerSelection != null &&
+            routerSeparator > 0 &&
+            routerSeparator + 2 < routerSelection.length
+        ? (
+            provider: routerSelection.substring(0, routerSeparator),
+            model: routerSelection.substring(routerSeparator + 2),
+          )
+        : null;
     final memorySel = prefs.getString(_memoryModelKey);
     if (memorySel != null && memorySel.contains('::')) {
       final parts = memorySel.split('::');
@@ -1114,6 +1165,14 @@ class SettingsProvider extends ChangeNotifier {
     _memoryRulesPromptEn = _nonEmptyOr(
       prefs.getString(_memoryRulesPromptEnKey),
       MemoryPrompts.rulesEn,
+    );
+    _memoryRouterPromptZh = _nonEmptyOr(
+      prefs.getString(_memoryRouterPromptZhKey),
+      MemoryPrompts.routerZh,
+    );
+    _memoryRouterPromptEn = _nonEmptyOr(
+      prefs.getString(_memoryRouterPromptEnKey),
+      MemoryPrompts.routerEn,
     );
     _memoryGatePromptZh = _nonEmptyOr(
       prefs.getString(_memoryGatePromptZhKey),
@@ -4059,6 +4118,10 @@ class SettingsProvider extends ChangeNotifier {
       await prefs.remove(_compressModelKey);
       changed = true;
     }
+    if (_memoryRouterSelection?.provider == providerKey) {
+      _memoryRouterSelection = null;
+      await prefs.remove(_memoryRouterModelKey);
+    }
     if (_memoryModelProvider == providerKey) {
       _memoryModelProvider = null;
       _memoryModelId = null;
@@ -4138,6 +4201,10 @@ class SettingsProvider extends ChangeNotifier {
       _compressModelId = null;
       await prefs.remove(_compressModelKey);
       changed = true;
+    }
+    if (_memoryRouterSelection == (provider: providerKey, model: modelId)) {
+      _memoryRouterSelection = null;
+      await prefs.remove(_memoryRouterModelKey);
     }
     if (_memoryModelProvider == providerKey && _memoryModelId == modelId) {
       _memoryModelProvider = null;
@@ -4242,6 +4309,10 @@ class SettingsProvider extends ChangeNotifier {
       _compressModelProvider = null;
       _compressModelId = null;
       await prefs.remove(_compressModelKey);
+    }
+    if (_memoryRouterSelection?.provider == key) {
+      _memoryRouterSelection = null;
+      await prefs.remove(_memoryRouterModelKey);
     }
     if (_memoryModelProvider == key) {
       _memoryModelProvider = null;
@@ -5263,6 +5334,118 @@ Requirements:
       setOcrGenerationThinkingEnabled(false);
 
   // Memory system v1 (§4.2)
+  MemoryEmbeddingSettings? _memoryEmbedding;
+  MemoryEmbeddingSettings? get memoryEmbedding => _memoryEmbedding;
+
+  Future<void> setMemoryEmbedding(MemoryEmbeddingSettings? value) async {
+    if (_memoryEmbedding == value) return;
+    _memoryEmbedding = value;
+    final write = value == null
+        ? _preferences.remove(_memoryEmbeddingKey)
+        : _preferences.setString(
+            _memoryEmbeddingKey,
+            jsonEncode(writeMemoryEmbeddingSettings(value)),
+          );
+    notifyListeners();
+    await write;
+  }
+
+  bool _memoryRecallDetailed = false;
+  bool get memoryRecallDetailed => _memoryRecallDetailed;
+
+  Future<void> setMemoryRecallDetailed(bool value) async {
+    await _preferences.setBool(_memoryRecallDetailedKey, value);
+    _memoryRecallDetailed = value;
+    notifyListeners();
+  }
+
+  ({String provider, String model})? _memoryRouterSelection;
+  static const defaultMemoryRouterTimeoutSeconds = 15;
+  static const minMemoryRouterTimeoutSeconds = 5;
+  static const maxMemoryRouterTimeoutSeconds = 60;
+  static const borzoiScales = [75, 100, 125, 150];
+  static const borzoiDurations = [3000, 6200, 10000, 15000];
+  int _borzoiScale = 100;
+  int _borzoiDuration = 6200;
+  int get borzoiScale => _borzoiScale;
+  int get borzoiDuration => _borzoiDuration;
+  Future<void> setBorzoiScale(int value) async {
+    if (!borzoiScales.contains(value) || value == _borzoiScale) return;
+    await _preferences.setInt('borzoi_scale_v1', value);
+    _borzoiScale = value;
+    notifyListeners();
+  }
+
+  Future<void> setBorzoiDuration(int value) async {
+    if (!borzoiDurations.contains(value) || value == _borzoiDuration) return;
+    await _preferences.setInt('borzoi_duration_v1', value);
+    _borzoiDuration = value;
+    notifyListeners();
+  }
+
+  BorzoiBark _borzoiBark = BorzoiBark.recorded;
+  BorzoiBark get borzoiBark => _borzoiBark;
+  Future<void> setBorzoiBark(BorzoiBark value) async {
+    if (_borzoiBark == value) return;
+    await _preferences.setString(_borzoiBarkKey, value.name);
+    _borzoiBark = value;
+    notifyListeners();
+  }
+
+  final _petPrompts = <BorzoiMode, String>{};
+  String petPrompt(BorzoiMode mode) =>
+      mode == BorzoiMode.rate ? borzoiPrompt : _petPrompts[mode] ?? '';
+  Future<void> setPetPrompt(BorzoiMode mode, String value) async {
+    if (mode == BorzoiMode.rate) return setBorzoiPrompt(value);
+    await _preferences.setString('borzoi_${mode.name}_v1', value.trim());
+    _petPrompts[mode] = value.trim();
+    notifyListeners();
+  }
+
+  String _borzoiPrompt = '';
+  String get borzoiPrompt => _borzoiPrompt;
+  Future<void> setBorzoiPrompt(String value) async {
+    final next = value.trim();
+    if (_borzoiPrompt == next) return;
+    await _preferences.setString(_borzoiPromptKey, next);
+    _borzoiPrompt = next;
+    notifyListeners();
+  }
+
+  int _memoryRouterTimeoutSeconds = defaultMemoryRouterTimeoutSeconds;
+  int get memoryRouterTimeoutSeconds => _memoryRouterTimeoutSeconds;
+
+  static int _clampMemoryRouterTimeout(int seconds) => seconds.clamp(
+    minMemoryRouterTimeoutSeconds,
+    maxMemoryRouterTimeoutSeconds,
+  );
+
+  Future<void> setMemoryRouterTimeoutSeconds(int seconds) async {
+    final value = _clampMemoryRouterTimeout(seconds);
+    if (value == _memoryRouterTimeoutSeconds) return;
+    await _preferences.setInt(_memoryRouterTimeoutKey, value);
+    _memoryRouterTimeoutSeconds = value;
+    notifyListeners();
+  }
+
+  ({String provider, String model})? get memoryRouterSelection =>
+      _memoryRouterSelection;
+
+  Future<void> setMemoryRouterSelection(
+    ({String provider, String model})? selection,
+  ) async {
+    if (selection == null) {
+      await _preferences.remove(_memoryRouterModelKey);
+    } else {
+      await _preferences.setString(
+        _memoryRouterModelKey,
+        '${selection.provider}::${selection.model}',
+      );
+    }
+    _memoryRouterSelection = selection;
+    notifyListeners();
+  }
+
   String? _memoryModelProvider;
   String? _memoryModelId;
   String? get memoryModelProvider => _memoryModelProvider;
@@ -5316,6 +5499,8 @@ Requirements:
 
   String _memoryRulesPromptZh = MemoryPrompts.rulesZh;
   String _memoryRulesPromptEn = MemoryPrompts.rulesEn;
+  String _memoryRouterPromptZh = MemoryPrompts.routerZh;
+  String _memoryRouterPromptEn = MemoryPrompts.routerEn;
   String _memoryGatePromptZh = MemoryPrompts.gateZh;
   String _memoryGatePromptEn = MemoryPrompts.gateEn;
   String _memoryExtractPromptZh = MemoryPrompts.extractZh;
@@ -5333,6 +5518,8 @@ Requirements:
 
   String get memoryRulesPromptZh => _memoryRulesPromptZh;
   String get memoryRulesPromptEn => _memoryRulesPromptEn;
+  String get memoryRouterPromptZh => _memoryRouterPromptZh;
+  String get memoryRouterPromptEn => _memoryRouterPromptEn;
   String get memoryGatePromptZh => _memoryGatePromptZh;
   String get memoryGatePromptEn => _memoryGatePromptEn;
   String get memoryExtractPromptZh => _memoryExtractPromptZh;
@@ -5448,6 +5635,18 @@ Requirements:
         : prompt;
     notifyListeners();
     await _preferences.setString(_memoryRulesPromptEnKey, _memoryRulesPromptEn);
+  }
+
+  Future<void> setMemoryRouterPromptZh(String prompt) async {
+    _memoryRouterPromptZh = prompt.trim().isEmpty ? MemoryPrompts.routerZh : prompt;
+    notifyListeners();
+    await _preferences.setString(_memoryRouterPromptZhKey, _memoryRouterPromptZh);
+  }
+
+  Future<void> setMemoryRouterPromptEn(String prompt) async {
+    _memoryRouterPromptEn = prompt.trim().isEmpty ? MemoryPrompts.routerEn : prompt;
+    notifyListeners();
+    await _preferences.setString(_memoryRouterPromptEnKey, _memoryRouterPromptEn);
   }
 
   Future<void> setMemoryGatePromptZh(String prompt) async {
@@ -5598,6 +5797,10 @@ Requirements:
       setMemoryRulesPromptZh(MemoryPrompts.rulesZh);
   Future<void> resetMemoryRulesPromptEn() async =>
       setMemoryRulesPromptEn(MemoryPrompts.rulesEn);
+  Future<void> resetMemoryRouterPromptZh() async =>
+      setMemoryRouterPromptZh(MemoryPrompts.routerZh);
+  Future<void> resetMemoryRouterPromptEn() async =>
+      setMemoryRouterPromptEn(MemoryPrompts.routerEn);
   Future<void> resetMemoryGatePromptZh() async =>
       setMemoryGatePromptZh(MemoryPrompts.gateZh);
   Future<void> resetMemoryGatePromptEn() async =>
@@ -7246,6 +7449,14 @@ Requirements:
     copy._translateGenerationThinkingEnabled =
         _translateGenerationThinkingEnabled;
     copy._ocrGenerationThinkingEnabled = _ocrGenerationThinkingEnabled;
+    copy._memoryRecallDetailed = _memoryRecallDetailed;
+    copy._memoryRouterSelection = _memoryRouterSelection;
+    copy._petPrompts.addAll(_petPrompts);
+    copy._borzoiPrompt = _borzoiPrompt;
+    copy._borzoiScale = _borzoiScale;
+    copy._borzoiDuration = _borzoiDuration;
+    copy._borzoiBark = _borzoiBark;
+    copy._memoryRouterTimeoutSeconds = _memoryRouterTimeoutSeconds;
     copy._memoryModelProvider = _memoryModelProvider;
     copy._memoryModelId = _memoryModelId;
     copy._memoryModelThinkingEnabled = _memoryModelThinkingEnabled;
@@ -7256,6 +7467,8 @@ Requirements:
     copy._legacyMemoryPromptEn = _legacyMemoryPromptEn;
     copy._memoryRulesPromptZh = _memoryRulesPromptZh;
     copy._memoryRulesPromptEn = _memoryRulesPromptEn;
+    copy._memoryRouterPromptZh = _memoryRouterPromptZh;
+    copy._memoryRouterPromptEn = _memoryRouterPromptEn;
     copy._memoryGatePromptZh = _memoryGatePromptZh;
     copy._memoryGatePromptEn = _memoryGatePromptEn;
     copy._memoryExtractPromptZh = _memoryExtractPromptZh;

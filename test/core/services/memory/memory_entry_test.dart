@@ -28,6 +28,7 @@ void main() {
         updatedAt: updated,
       );
       final payload = entry.toPayload();
+      expect(payload.containsKey('metadata'), isFalse);
       expect(payload.containsKey('contentNormalized'), isFalse);
       expect(payload['createdAt'], created.microsecondsSinceEpoch);
       expect(payload['updatedAt'], updated.microsecondsSinceEpoch);
@@ -37,6 +38,7 @@ void main() {
       expect(payload['source'], 'extracted');
 
       final roundTrip = MemoryEntry.fromPayload(payload);
+      expect(roundTrip.metadata.toPayload(), isEmpty);
       expect(roundTrip.id, entry.id);
       expect(roundTrip.scope, entry.scope);
       expect(roundTrip.type, entry.type);
@@ -51,6 +53,20 @@ void main() {
         roundTrip.updatedAt.microsecondsSinceEpoch,
         entry.updatedAt.microsecondsSinceEpoch,
       );
+    });
+
+    test('reads known metadata independently of unknown optional values', () {
+      final metadata = MemoryMetadata.fromPayload({
+        'sourceConversationId': 'chat-1',
+        'sourceMessageId': 123,
+        'importance': 'high',
+        'stability': 'future-value',
+        'lastVerifiedAt': 'not a timestamp',
+      });
+      expect(metadata.toPayload(), {
+        'sourceConversationId': 'chat-1',
+        'importance': 'high',
+      });
     });
 
     test('newId uses mem_ + 8 hex chars', () {

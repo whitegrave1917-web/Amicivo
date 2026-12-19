@@ -3,7 +3,12 @@ import 'package:provider/provider.dart';
 import 'package:Cuplivo/theme/app_font_weights.dart';
 import 'package:Cuplivo/theme/app_semantic_colors.dart';
 
+import '../../../core/models/model_spec.dart';
+import '../../../core/models/memory_embedding_settings.dart';
+import '../../../core/services/memory/memory_embedding_index_owner.dart';
+import '../../../core/services/model_spec/model_spec_resolver.dart';
 import '../../../core/providers/settings_provider.dart';
+import '../../../core/services/api/embedding/embedding_api_service.dart';
 import '../../../core/services/memory/memory_prompts.dart';
 import '../../../desktop/setting/memory_dialogs.dart';
 import '../../../icons/lucide_adapter.dart';
@@ -20,6 +25,8 @@ import 'legacy_memory_page.dart';
 import 'memory_about_page.dart';
 import 'memory_entries_page.dart';
 import 'memory_trace_page.dart';
+import 'memory_recall_logs_page.dart';
+import 'memory_recall_dashboard_page.dart';
 import 'user_profile_page.dart';
 
 /// Global memory settings: mode, model, prompt templates, data.
@@ -129,7 +136,63 @@ class MemorySettingsContent extends StatelessWidget {
       ),
     ];
 
+    final embeddingOwner = context.read<MemoryEmbeddingIndexOwner?>();
+    Widget embeddingRow() => _NavRow(
+      title: l10n.memoryEmbeddingModel,
+      subtitle: _embeddingLabel(settings, l10n, embeddingOwner),
+      onTap: () => _configureEmbedding(context, settings),
+    );
+    final embeddingSection = _SettingsSection(
+      title: l10n.memoryEmbeddingModel,
+      children: [
+        if (embeddingOwner == null)
+          embeddingRow()
+        else
+          ValueListenableBuilder(
+            valueListenable: embeddingOwner.status,
+            builder: (_, _, _) => embeddingRow(),
+          ),
+      ],
+    );
+
     final newChildren = <Widget>[
+      _SettingsSection(
+        title: l10n.memoryRouterModelTitle,
+        children: [
+          _NavRow(
+            title: l10n.memoryRouterModelDescription,
+            subtitle: switch (settings.memoryRouterSelection) {
+              final selection? =>
+                '${settings.getProviderConfig(selection.provider).name} / ${selection.model}',
+              null => l10n.memorySettingsModelUnset,
+            },
+            onTap: () async {
+              final current = settings.memoryRouterSelection;
+              final selected = await showModelSelector(
+                context,
+                initialProviderKey: current?.provider,
+                initialModelId: current?.model,
+                allowInherit: current != null,
+                inheritLabel: l10n.memoryRouterModelDisable,
+              );
+              if (!context.mounted || selected == null) return;
+              await settings.setMemoryRouterSelection(
+                selected.isInherit
+                    ? null
+                    : (provider: selected.providerKey, model: selected.modelId),
+              );
+            },
+          ),
+          _NavRow(
+            title: l10n.memoryRouterTimeoutTitle,
+            subtitle: l10n.browserOperationTimeoutSeconds(
+              settings.memoryRouterTimeoutSeconds,
+            ),
+            onTap: () => _pickMemoryRouterTimeout(context),
+          ),
+        ],
+      ),
+      const SizedBox(height: 18),
       if (!modelSet) ...[
         MemoryInfoBanner(body: l10n.memorySettingsModelTip),
         const SizedBox(height: 12),
@@ -215,6 +278,22 @@ class MemorySettingsContent extends StatelessWidget {
             onTap: () => _openLegacyMemory(context),
           ),
           _NavRow(
+            title: l10n.memoryRecallLogs,
+            onTap: () => Navigator.of(context).push(
+              MaterialPageRoute<void>(
+                builder: (_) => const MemoryRecallLogsPage(),
+              ),
+            ),
+          ),
+          _NavRow(
+            title: l10n.memoryRecallDashboard,
+            onTap: () => Navigator.of(context).push(
+              MaterialPageRoute<void>(
+                builder: (_) => const MemoryRecallDashboardPage(),
+              ),
+            ),
+          ),
+          _NavRow(
             title: l10n.memoryTraceSettingsTitle,
             subtitle: l10n.memoryTraceSettingsSubtitle,
             onTap: () => _openMemoryTrace(context),
@@ -239,6 +318,8 @@ class MemorySettingsContent extends StatelessWidget {
       children: [
         modeSection,
         const SizedBox(height: 18),
+        embeddingSection,
+        const SizedBox(height: 18),
         if (settings.legacyMemoryMode) ...legacyChildren else ...newChildren,
       ],
     );
@@ -246,6 +327,59 @@ class MemorySettingsContent extends StatelessWidget {
 }
 
 const int _kInjectionCustomSentinel = -1;
+
+Future<void> _pickMemoryRouterTimeout(BuildContext context) async {
+  final l10n = AppLocalizations.of(context)!;
+  final settings = context.read<SettingsProvider>();
+  const min = SettingsProvider.minMemoryRouterTimeoutSeconds;
+  const max = SettingsProvider.maxMemoryRouterTimeoutSeconds;
+  final form = GlobalKey<FormState>();
+  var seconds = settings.memoryRouterTimeoutSeconds;
+  final choice = await showDialog<int>(
+    context: context,
+    builder: (dialogContext) {
+      void save() {
+        if (form.currentState?.validate() != true) return;
+        form.currentState!.save();
+        Navigator.of(dialogContext).pop(seconds);
+      }
+
+      return AlertDialog(
+        title: Text(l10n.memoryRouterTimeoutTitle),
+        content: Form(
+          key: form,
+          child: TextFormField(
+            initialValue: seconds.toString(),
+            autofocus: true,
+            keyboardType: TextInputType.number,
+            textInputAction: TextInputAction.done,
+            decoration: InputDecoration(
+              helperText: '$min–${l10n.browserOperationTimeoutSeconds(max)}',
+            ),
+            validator: (input) {
+              final value = int.tryParse(input?.trim() ?? '');
+              return value == null || value < min || value > max
+                  ? '$min–${l10n.browserOperationTimeoutSeconds(max)}'
+                  : null;
+            },
+            onSaved: (input) => seconds = int.parse(input!.trim()),
+            onFieldSubmitted: (_) => save(),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(),
+            child: Text(l10n.homePageCancel),
+          ),
+          TextButton(onPressed: save, child: Text(l10n.userProfileSave)),
+        ],
+      );
+    },
+  );
+  if (!context.mounted || choice == null) return;
+  await settings.setMemoryRouterTimeoutSeconds(choice);
+}
+
 const List<int> _kInjectionMaxItemOptions = [5, 10, 20, 30];
 
 Future<void> _pickMemoryInjectionMaxItems(BuildContext context) async {
@@ -431,6 +565,7 @@ class _PromptEntry {
 
 enum _PromptKind {
   rules,
+  router,
   gate,
   extract,
   smartAdd,
@@ -450,6 +585,11 @@ List<_PromptEntry> _promptEntries(AppLocalizations l10n) => [
     title: l10n.memoryPromptEditRulesTitle,
     subtitle: l10n.memoryPromptEditRulesSubtitle,
     kind: _PromptKind.rules,
+  ),
+  _PromptEntry(
+    title: 'Memory Router',
+    subtitle: l10n.memoryRouterModelDescription,
+    kind: _PromptKind.router,
   ),
   _PromptEntry(
     title: l10n.memoryPromptEditGateTitle,
@@ -557,6 +697,8 @@ class _MemoryPromptEditPageState extends State<_MemoryPromptEditPage> {
     switch (widget.entry.kind) {
       case _PromptKind.rules:
         return _isZh ? s.memoryRulesPromptZh : s.memoryRulesPromptEn;
+      case _PromptKind.router:
+        return _isZh ? s.memoryRouterPromptZh : s.memoryRouterPromptEn;
       case _PromptKind.gate:
         return _isZh ? s.memoryGatePromptZh : s.memoryGatePromptEn;
       case _PromptKind.extract:
@@ -582,6 +724,11 @@ class _MemoryPromptEditPageState extends State<_MemoryPromptEditPage> {
         await (_isZh
             ? s.setMemoryRulesPromptZh(text)
             : s.setMemoryRulesPromptEn(text));
+        break;
+      case _PromptKind.router:
+        await (_isZh
+            ? s.setMemoryRouterPromptZh(text)
+            : s.setMemoryRouterPromptEn(text));
         break;
       case _PromptKind.gate:
         await (_isZh
@@ -628,6 +775,12 @@ class _MemoryPromptEditPageState extends State<_MemoryPromptEditPage> {
             ? s.resetMemoryRulesPromptZh()
             : s.resetMemoryRulesPromptEn());
         _main.text = _isZh ? MemoryPrompts.rulesZh : MemoryPrompts.rulesEn;
+        break;
+      case _PromptKind.router:
+        await (_isZh
+            ? s.resetMemoryRouterPromptZh()
+            : s.resetMemoryRouterPromptEn());
+        _main.text = _isZh ? MemoryPrompts.routerZh : MemoryPrompts.routerEn;
         break;
       case _PromptKind.gate:
         await (_isZh
@@ -921,6 +1074,265 @@ class _ModelTipInfoIcon extends StatelessWidget {
           ),
         ),
       ),
+    );
+  }
+}
+
+String _embeddingLabel(
+  SettingsProvider settings,
+  AppLocalizations l10n,
+  MemoryEmbeddingIndexOwner? owner,
+) {
+  final active = settings.memoryEmbedding;
+  if (active == null) return l10n.memorySettingsModelUnset;
+  final provider = settings.providerConfigs[active.provider];
+  return [
+    '${provider?.name ?? active.provider} / ${active.model}',
+    if (!active.enabled)
+      l10n.memoryRecallIndexOff
+    else if (owner?.status.value == MemoryEmbeddingStatus.mismatch)
+      l10n.memoryEmbeddingMismatch
+    else if (owner?.status.value == MemoryEmbeddingStatus.probeFailed)
+      l10n.memoryEmbeddingProbeFailed
+    else if (owner?.status.value == MemoryEmbeddingStatus.unavailable)
+      l10n.memoryEmbeddingUnavailable
+    else if (active.dimensions case final dimensions?)
+      '${dimensions}D'
+    else
+      l10n.memoryEmbeddingAutoDimension,
+  ].join(' · ');
+}
+
+Future<void> _configureEmbedding(
+  BuildContext context,
+  SettingsProvider settings,
+) async {
+  final owner = context.read<MemoryEmbeddingIndexOwner?>();
+  final selection = await showDialog<MemoryEmbeddingSettings>(
+    context: context,
+    builder: (_) => _EmbeddingModelDialog(settings: settings, owner: owner),
+  );
+  if (selection != null) await settings.setMemoryEmbedding(selection);
+}
+
+class _EmbeddingModelDialog extends StatefulWidget {
+  const _EmbeddingModelDialog({required this.settings, this.owner});
+
+  final SettingsProvider settings;
+  final MemoryEmbeddingIndexOwner? owner;
+
+  @override
+  State<_EmbeddingModelDialog> createState() => _EmbeddingModelDialogState();
+}
+
+class _EmbeddingModelDialogState extends State<_EmbeddingModelDialog> {
+  MemoryEmbeddingSettings? get active => widget.settings.memoryEmbedding;
+  late String? _provider = active?.provider;
+  late bool _enabled = active?.enabled ?? true;
+  late final _model = TextEditingController(text: active?.model);
+  late final _revision = TextEditingController(text: active?.revision);
+
+  @override
+  void dispose() {
+    _model.dispose();
+    _revision.dispose();
+    super.dispose();
+  }
+
+  bool get _sameModel =>
+      _provider == active?.provider && _model.text.trim() == active?.model;
+  String? get _revisionMark =>
+      _revision.text.trim().isEmpty ? null : _revision.text.trim();
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context)!;
+    final providers = widget.settings.providerConfigs;
+    final provider = providers[_provider];
+    final models = provider == null
+        ? const <String>[]
+        : [
+            for (final id in provider.enabledModels)
+              if (ModelSpecResolver.instance.spec(provider, id).type ==
+                  ModelType.embedding)
+                id,
+          ];
+    final model = _model.text.trim();
+    final canSave =
+        _provider != null &&
+        model.isNotEmpty &&
+        (!_enabled ||
+            (provider != null &&
+                provider.enabled &&
+                EmbeddingApiService.supportsPersistentIndex(provider, model)));
+    final owner = widget.owner;
+
+    Widget dimensionStatus() {
+      final selection = active;
+      final current =
+          _sameModel && _revisionMark == selection?.revision && _enabled;
+      final status = current ? owner?.status.value : null;
+      final mismatch = status == MemoryEmbeddingStatus.mismatch
+          ? owner?.mismatch
+          : null;
+      final text = switch (status) {
+        MemoryEmbeddingStatus.mismatch =>
+          '${l10n.memoryEmbeddingMismatch} (${mismatch?.expected} → ${mismatch?.actual})',
+        MemoryEmbeddingStatus.probeFailed => l10n.memoryEmbeddingProbeFailed,
+        MemoryEmbeddingStatus.unavailable => l10n.memoryEmbeddingUnavailable,
+        MemoryEmbeddingStatus.detecting => l10n.memoryEmbeddingDetecting,
+        _ =>
+          _sameModel &&
+                  _revisionMark == selection?.revision &&
+                  selection?.dimensions != null
+              ? '${selection!.dimensions}D'
+              : l10n.memoryEmbeddingAutoDimension,
+      };
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text('${l10n.memoryEmbeddingDimensions} · $text'),
+          if (status == MemoryEmbeddingStatus.mismatch ||
+              status == MemoryEmbeddingStatus.probeFailed)
+            TextButton(
+              onPressed: () async {
+                Navigator.of(context).pop();
+                await owner?.redetectDimensions();
+              },
+              child: Text(l10n.memoryEmbeddingRedetect),
+            ),
+        ],
+      );
+    }
+
+    return AlertDialog(
+      title: Text(l10n.memoryEmbeddingModel),
+      content: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 420),
+        child: SizedBox(
+          width: 420,
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: Text(l10n.memoryEmbeddingIndexEnabled),
+                  value: _enabled,
+                  onChanged: (value) => setState(() => _enabled = value),
+                ),
+                DropdownButtonFormField<String>(
+                  initialValue: providers.containsKey(_provider)
+                      ? _provider
+                      : null,
+                  isExpanded: true,
+                  decoration: InputDecoration(
+                    labelText: l10n.memoryEmbeddingProvider,
+                  ),
+                  items: [
+                    for (final entry in providers.entries)
+                      if (entry.value.enabled || entry.key == _provider)
+                        DropdownMenuItem(
+                          value: entry.key,
+                          child: Text(entry.value.name),
+                        ),
+                  ],
+                  onChanged: (value) => setState(() {
+                    if (_provider == value) return;
+                    _provider = value;
+                    _model.clear();
+                    _revision.clear();
+                  }),
+                ),
+                const SizedBox(height: 12),
+                Row(
+                  children: [
+                    Expanded(
+                      child: TextField(
+                        controller: _model,
+                        decoration: const InputDecoration(
+                          labelText: 'Model ID',
+                        ),
+                        onChanged: (_) => setState(() {}),
+                      ),
+                    ),
+                    if (models.isNotEmpty)
+                      PopupMenuButton<String>(
+                        tooltip: l10n.memoryEmbeddingChooseModel,
+                        icon: const Icon(Icons.expand_more),
+                        onSelected: (id) => setState(() => _model.text = id),
+                        itemBuilder: (_) => [
+                          for (final id in models)
+                            PopupMenuItem(value: id, child: Text(id)),
+                        ],
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 14),
+                if (owner == null)
+                  dimensionStatus()
+                else
+                  ValueListenableBuilder(
+                    valueListenable: owner.status,
+                    builder: (_, _, _) => dimensionStatus(),
+                  ),
+                const SizedBox(height: 10),
+                Text(
+                  l10n.memoryEmbeddingIndexNotice,
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+                ExpansionTile(
+                  tilePadding: EdgeInsets.zero,
+                  title: Text(l10n.memoryEmbeddingAdvanced),
+                  children: [
+                    TextField(
+                      controller: _revision,
+                      decoration: InputDecoration(
+                        labelText: l10n.memoryEmbeddingRevision,
+                        hintText: l10n.memoryEmbeddingAutomatic,
+                      ),
+                      onChanged: (_) => setState(() {}),
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      l10n.memoryEmbeddingRevisionHint,
+                      style: Theme.of(context).textTheme.bodySmall,
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: Text(l10n.homePageCancel),
+        ),
+        FilledButton(
+          onPressed: !canSave
+              ? null
+              : () {
+                  final previous = active;
+                  final keep =
+                      _sameModel && _revisionMark == previous?.revision;
+                  final MemoryEmbeddingSettings value = (
+                    provider: _provider!,
+                    model: model,
+                    enabled: _enabled,
+                    revision: _revisionMark,
+                    dimensions: keep ? previous?.dimensions : null,
+                    dimensionKey: keep ? previous?.dimensionKey : null,
+                    legacyDimensions:
+                        keep && (previous?.legacyDimensions ?? false),
+                  );
+                  Navigator.of(context).pop(value);
+                },
+          child: Text(l10n.assistantEditEmojiDialogSave),
+        ),
+      ],
     );
   }
 }

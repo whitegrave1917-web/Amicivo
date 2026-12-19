@@ -221,7 +221,76 @@ class _MemoryTabState extends State<_MemoryTab> {
                     ? Column(
                         children: [
                           _iosDivider(context),
-                          _MemoryFullInjectionTypesSection(assistant: a),
+                          _iosSwitchRow(
+                            context,
+                            icon: Lucide.bookHeart,
+                            label: l10n.memoryInjectProfile,
+                            value: a.injectMemoryProfile,
+                            onChanged: (value) async {
+                              await context
+                                  .read<AssistantProvider>()
+                                  .updateAssistant(
+                                    a.copyWith(injectMemoryProfile: value),
+                                  );
+                            },
+                          ),
+                          _iosSwitchRow(
+                            context,
+                            icon: Lucide.bookHeart,
+                            label: l10n.memoryInjectCore,
+                            value: a.injectCoreMemory ?? false,
+                            onChanged: (value) async {
+                              await context
+                                  .read<AssistantProvider>()
+                                  .updateAssistant(
+                                    a.copyWith(injectCoreMemory: value),
+                                  );
+                            },
+                          ),
+                          if (!a.usesCoreMemorySelection) ...[
+                            _MemoryFullInjectionTypesSection(assistant: a),
+                            TextButton(
+                              onPressed: () => context
+                                  .read<AssistantProvider>()
+                                  .updateAssistant(
+                                    a.copyWith(injectCoreMemory: false),
+                                  ),
+                              child: Text(l10n.memoryDisableLegacyInjection),
+                            ),
+                          ] else ...[
+                            if (a.injectCoreMemory == true)
+                              TextButton(
+                                onPressed: () =>
+                                    _editCoreMemoryBudget(context, a),
+                                child: Text(
+                                  l10n.memoryCoreBudgetValue(
+                                    a.coreMemoryMaxItems,
+                                    a.coreMemoryTokenBudget,
+                                  ),
+                                ),
+                              ),
+                            TextButton(
+                              onPressed: () => context
+                                  .read<AssistantProvider>()
+                                  .updateAssistant(
+                                    a.copyWith(useLegacyMemorySelection: true),
+                                  ),
+                              child: Text(l10n.memoryRestoreLegacyInjection),
+                            ),
+                          ],
+                          _iosSwitchRow(
+                            context,
+                            icon: Lucide.History,
+                            label: l10n.memoryAutoRecallLongTerm,
+                            value: a.autoRecallLongTermMemory,
+                            onChanged: (value) async {
+                              await context
+                                  .read<AssistantProvider>()
+                                  .updateAssistant(
+                                    a.copyWith(autoRecallLongTermMemory: value),
+                                  );
+                            },
+                          ),
                           _iosDivider(context),
                           _iosSwitchRow(
                             context,
@@ -1464,4 +1533,85 @@ class _RecentChatsSummaryFrequencySection extends StatelessWidget {
       onTap: () => _openMobilePicker(context),
     );
   }
+}
+
+Future<void> _editCoreMemoryBudget(
+  BuildContext context,
+  Assistant assistant,
+) async {
+  final l10n = AppLocalizations.of(context)!;
+  final settings = context.read<AssistantProvider>();
+  final form = GlobalKey<FormState>();
+  var count = assistant.coreMemoryMaxItems;
+  var tokens = assistant.coreMemoryTokenBudget;
+  final selected = await showDialog<({int count, int tokens})>(
+    context: context,
+    builder: (dialogContext) {
+      Widget field(
+        String label,
+        int value,
+        int min,
+        int max,
+        ValueChanged<int> save,
+      ) => TextFormField(
+        initialValue: value.toString(),
+        decoration: InputDecoration(labelText: label),
+        keyboardType: TextInputType.number,
+        inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+        validator: (input) {
+          final parsed = int.tryParse(input ?? '');
+          return parsed == null || parsed < min || parsed > max
+              ? '$min–$max'
+              : null;
+        },
+        onSaved: (input) => save(int.parse(input!)),
+      );
+      return AlertDialog(
+        title: Text(l10n.memoryInjectCore),
+        content: Form(
+          key: form,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              field(
+                l10n.memoryCoreCount,
+                count,
+                0,
+                50,
+                (value) => count = value,
+              ),
+              field(
+                l10n.memoryCoreTokens,
+                tokens,
+                1,
+                2000,
+                (value) => tokens = value,
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext),
+            child: Text(l10n.homePageCancel),
+          ),
+          TextButton(
+            onPressed: () {
+              if (!form.currentState!.validate()) return;
+              form.currentState!.save();
+              Navigator.pop(dialogContext, (count: count, tokens: tokens));
+            },
+            child: Text(l10n.userProfileSave),
+          ),
+        ],
+      );
+    },
+  );
+  if (!context.mounted || selected == null) return;
+  await settings.updateAssistant(
+    assistant.copyWith(
+      coreMemoryMaxItems: selected.count,
+      coreMemoryTokenBudget: selected.tokens,
+    ),
+  );
 }

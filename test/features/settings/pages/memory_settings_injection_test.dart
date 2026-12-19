@@ -31,6 +31,44 @@ void main() {
           final settings = SettingsProvider(storage.preferences);
           addTearDown(settings.dispose);
           await settings.loaded;
+          expect(settings.memoryRouterSelection, isNull);
+          expect(settings.memoryRouterTimeoutSeconds, 15);
+          await settings.setMemoryRouterTimeoutSeconds(1);
+          expect(settings.memoryRouterTimeoutSeconds, 5);
+          await settings.setMemoryRouterTimeoutSeconds(99);
+          expect(settings.memoryRouterTimeoutSeconds, 60);
+          await settings.setMemoryRouterTimeoutSeconds(23);
+          expect(settings.memoryRecallDetailed, isFalse);
+          await settings.setMemoryModel('organizer-provider', 'organizer');
+          await settings.setMemoryRouterSelection((
+            provider: 'router-provider',
+            model: 'router-test-model',
+          ));
+          final reloaded = SettingsProvider(storage.preferences);
+          addTearDown(reloaded.dispose);
+          await reloaded.loaded;
+          expect(reloaded.memoryRouterTimeoutSeconds, 23);
+          expect(reloaded.memoryModelId, 'organizer');
+          expect(reloaded.memoryRouterSelection, (
+            provider: 'router-provider',
+            model: 'router-test-model',
+          ));
+          await reloaded.setMemoryRouterSelection(null);
+          expect(reloaded.memoryModelId, 'organizer');
+          expect(reloaded.memoryRouterSelection, isNull);
+          await settings.setMemoryRouterSelection((
+            provider: 'router-provider',
+            model: 'router-test-model',
+          ));
+          await settings.setMemoryEmbedding((
+            provider: 'test-provider',
+            model: 'test-embedding',
+            revision: 'v2026',
+            dimensionKey: 'fingerprint',
+            legacyDimensions: false,
+            enabled: true,
+            dimensions: 256,
+          ));
           final locale = desktop
               ? const Locale('en')
               : const Locale.fromSubtags(
@@ -54,6 +92,24 @@ void main() {
             ),
           );
           await tester.pumpAndSettle();
+          final embeddingLabel = find.textContaining('test-embedding · 256D');
+          expect(embeddingLabel, findsOneWidget);
+          await tester.ensureVisible(embeddingLabel);
+          await tester.tap(embeddingLabel);
+          await tester.pumpAndSettle();
+          expect(find.byType(TextField), findsOneWidget);
+          expect(find.text(l10n.memoryEmbeddingRevision), findsNothing);
+          await tester.tap(find.text(l10n.memoryEmbeddingAdvanced));
+          await tester.pumpAndSettle();
+          expect(find.byType(TextField), findsNWidgets(2));
+          expect(find.text(l10n.memoryEmbeddingRevision), findsOneWidget);
+          await tester.tap(find.text(l10n.homePageCancel));
+          await tester.pumpAndSettle();
+
+          final router = find.text(l10n.memoryRouterModelTitle);
+          await tester.ensureVisible(router);
+          expect(router, findsOneWidget);
+          expect(find.textContaining('router-test-model'), findsOneWidget);
           final limit = find.text(l10n.memorySettingsInjectionMaxItemsTitle);
           await tester.ensureVisible(limit);
           await tester.pumpAndSettle();
@@ -77,6 +133,7 @@ void main() {
           await tester.tap(legacyMode);
           await tester.pumpAndSettle();
           expect(find.byType(MemorySelectChip), findsNothing);
+          expect(embeddingLabel, findsOneWidget);
           expect(tester.takeException(), isNull);
           await storage.preferences.flushPendingWrites();
         } finally {

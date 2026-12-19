@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 
 import '../../models/assistant.dart';
+import 'memory_lifecycle_logs.dart';
 
 /// What caused a background memory run to start.
 enum MemoryTraceTrigger {
@@ -278,10 +279,15 @@ class MemoryTraceHandle {
 /// and nothing is ever persisted.
 class MemoryTraceRecorder extends ChangeNotifier {
   /// [_enabled] mirrors the user preference; pass false to start suppressed.
-  MemoryTraceRecorder([this._enabled = true]);
+  MemoryTraceRecorder([this._enabled = true, this._lifecycleLogs]);
 
   /// Process-wide recorder used by the pipeline and the viewer page.
-  static final MemoryTraceRecorder instance = MemoryTraceRecorder();
+  static final MemoryTraceRecorder instance = MemoryTraceRecorder(
+    true,
+    MemoryLifecycleLogs.instance,
+  );
+
+  final MemoryLifecycleLogs? _lifecycleLogs;
 
   static const int maxTraces = 24;
 
@@ -340,6 +346,56 @@ class MemoryTraceRecorder extends ChangeNotifier {
   @visibleForTesting
   void publish(MemoryTrace trace) {
     if (!_enabled) return;
+    if (!trace.isNoOp) {
+      _lifecycleLogs?.record(
+        'pipeline',
+        'runFinished',
+        fields: {
+          'traceId': trace.id,
+          'trigger': trace.trigger.name,
+          'scope': trace.scope.name,
+          if (trace.conversationId != null)
+            'conversationId': trace.conversationId,
+          if (trace.assistantId != null) 'assistantId': trace.assistantId,
+          'durationMs': trace.duration?.inMilliseconds,
+          'advanced': trace.advanced,
+          'forcedAdvance': trace.forcedAdvance,
+          'failed': trace.hasError,
+          'steps': [
+            for (final step in trace.steps)
+              {
+                'kind': step.kind.name,
+                'status': step.status.name,
+                'durationMs': step.duration?.inMilliseconds,
+                if (step.kind == MemoryTraceStepKind.gatekeeper &&
+                    const {
+                      'worthRemembering',
+                      'skip',
+                      'malformed',
+                    }.contains(step.parsedResult))
+                  'decision': step.parsedResult,
+                if (step.error != null)
+                  'errorCode': _safeErrorCode(step.error!),
+                'mutations': [
+                  for (final mutation in step.mutations)
+                    {
+                      'action': mutation.kind.name,
+                      if (mutation.targetId != null)
+                        switch (mutation.kind) {
+                          MemoryTraceMutationKind.profileFieldWritten ||
+                          MemoryTraceMutationKind.profileFieldCleared =>
+                            'profileKey',
+                          MemoryTraceMutationKind.conversationSummaryWritten =>
+                            'conversationId',
+                          _ => 'memoryId',
+                        }: mutation.targetId,
+                    },
+                ],
+              },
+          ],
+        },
+      );
+    }
     // Coalesce repeated no-op triggers (e.g. "below_threshold" after every
     // turn) so they cannot push real runs out of the buffer.
     final newest = _traces.isEmpty ? null : _traces.last;
@@ -359,5 +415,17 @@ class MemoryTraceRecorder extends ChangeNotifier {
       _traces.removeFirst();
     }
     notifyListeners();
+  }
+
+  static String _safeErrorCode(String error) {
+    final code = error.split(':').first;
+    return switch (code) {
+      'gate_request_failed' ||
+      'gate_parse_failed' ||
+      'extract_request_failed' ||
+      'extract_parse_failed' ||
+      'distill_failed' => code,
+      _ => 'stageFailed',
+    };
   }
 }

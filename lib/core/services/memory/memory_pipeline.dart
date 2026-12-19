@@ -731,6 +731,7 @@ class MemoryPipelineService {
             content: item.content,
             scope: scope,
             assistantId: scope == MemoryScope.assistant ? assistant.id : null,
+            metadata: MemoryMetadata(sourceConversationId: conversationId),
           );
         }(),
     ];

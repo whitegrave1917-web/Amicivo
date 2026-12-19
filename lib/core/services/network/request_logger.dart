@@ -72,8 +72,7 @@ class RequestLogger {
     _sink = null;
     _sinkDate = today;
 
-    final dir = await AppDirectories.getContentDirectory();
-    final logsDir = Directory('${dir.path}/logs');
+    final logsDir = await logDirectory();
     if (!await logsDir.exists()) {
       await logsDir.create(recursive: true);
     }
@@ -191,25 +190,40 @@ class RequestLogger {
     required int maxSizeMB,
   }) async {
     try {
-      final dir = await AppDirectories.getContentDirectory();
-      final logsDir = Directory('${dir.path}/logs');
-      if (!await logsDir.exists()) return;
+      final logsDir = await logDirectory();
+      await pruneLogFiles(
+        logsDir,
+        include: (file) =>
+            file.path.toLowerCase().endsWith('.txt') &&
+            !activeLogFileNames.contains(_logFileName(file.path)),
+        cutoff: autoDeleteDays > 0
+            ? DateTime.now().subtract(Duration(days: autoDeleteDays))
+            : null,
+        maxBytes: maxSizeMB * 1024 * 1024,
+      );
+    } catch (_) {}
+  }
 
-      final files = await logsDir
-          .list()
-          .where(
-            (e) =>
-                e is File &&
-                e.path.toLowerCase().endsWith('.txt') &&
-                !activeLogFileNames.contains(_logFileName(e.path)),
-          )
+  static Future<Directory> logDirectory() async =>
+      Directory('${(await AppDirectories.getContentDirectory()).path}/logs');
+
+  static Future<void> pruneLogFiles(
+    Directory directory, {
+    required bool Function(File) include,
+    required DateTime? cutoff,
+    required int maxBytes,
+  }) async {
+    try {
+      if (!await directory.exists()) return;
+      final files = await directory
+          .list(followLinks: false)
+          .where((entry) => entry is File && include(entry))
           .cast<File>()
           .toList();
       if (files.isEmpty) return;
 
       // Auto-delete old files
-      if (autoDeleteDays > 0) {
-        final cutoff = DateTime.now().subtract(Duration(days: autoDeleteDays));
+      if (cutoff != null) {
         for (final f in List<File>.from(files)) {
           try {
             final stat = await f.stat();
@@ -222,8 +236,7 @@ class RequestLogger {
       }
 
       // Enforce max size
-      if (maxSizeMB > 0 && files.isNotEmpty) {
-        final maxBytes = maxSizeMB * 1024 * 1024;
+      if (maxBytes > 0 && files.isNotEmpty) {
         final statMap = <File, FileStat>{};
         int totalSize = 0;
         for (final f in files) {
@@ -240,8 +253,8 @@ class RequestLogger {
           for (final entry in sorted) {
             if (totalSize <= maxBytes) break;
             try {
-              totalSize -= entry.value.size;
               await entry.key.delete();
+              totalSize -= entry.value.size;
             } catch (_) {}
           }
         }

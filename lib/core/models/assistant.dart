@@ -211,6 +211,18 @@ class Assistant {
   // Memory features (§4.1)
   final bool enableMemory;
   final Set<MemoryType> memoryFullInjectionTypes;
+  final bool injectMemoryProfile;
+  final bool? injectCoreMemory;
+  final bool autoRecallLongTermMemory;
+  final int coreMemoryMaxItems;
+  final int coreMemoryTokenBudget;
+
+  bool get usesCoreMemorySelection => injectCoreMemory != null;
+  int? get coreMemoryLimit => injectCoreMemory == null
+      ? null
+      : injectCoreMemory!
+      ? coreMemoryMaxItems
+      : 0;
   final bool autoOrganizeMemory;
   final int memoryOrganizeEveryNTurns;
   final MemorySmartAddMode memorySmartAddMode;
@@ -289,6 +301,11 @@ class Assistant {
     this.customBody = const <Map<String, String>>[],
     this.enableMemory = false,
     this.memoryFullInjectionTypes = const {},
+    this.injectMemoryProfile = true,
+    this.injectCoreMemory,
+    this.autoRecallLongTermMemory = true,
+    this.coreMemoryMaxItems = 6,
+    this.coreMemoryTokenBudget = 240,
     this.autoOrganizeMemory = false,
     this.memoryOrganizeEveryNTurns = defaultMemoryOrganizeEveryNTurns,
     this.memorySmartAddMode = MemorySmartAddMode.batched,
@@ -385,6 +402,12 @@ class Assistant {
     List<Map<String, String>>? customBody,
     bool? enableMemory,
     Set<MemoryType>? memoryFullInjectionTypes,
+    bool? injectMemoryProfile,
+    bool? injectCoreMemory,
+    bool useLegacyMemorySelection = false,
+    bool? autoRecallLongTermMemory,
+    int? coreMemoryMaxItems,
+    int? coreMemoryTokenBudget,
     bool? autoOrganizeMemory,
     int? memoryOrganizeEveryNTurns,
     MemorySmartAddMode? memorySmartAddMode,
@@ -492,6 +515,15 @@ class Assistant {
       customHeaders: customHeaders ?? this.customHeaders,
       customBody: customBody ?? this.customBody,
       enableMemory: enableMemory ?? this.enableMemory,
+      injectMemoryProfile: injectMemoryProfile ?? this.injectMemoryProfile,
+      injectCoreMemory: useLegacyMemorySelection
+          ? null
+          : injectCoreMemory ?? this.injectCoreMemory,
+      autoRecallLongTermMemory:
+          autoRecallLongTermMemory ?? this.autoRecallLongTermMemory,
+      coreMemoryMaxItems: coreMemoryMaxItems ?? this.coreMemoryMaxItems,
+      coreMemoryTokenBudget:
+          coreMemoryTokenBudget ?? this.coreMemoryTokenBudget,
       memoryFullInjectionTypes: Set<MemoryType>.unmodifiable(
         memoryFullInjectionTypes ?? this.memoryFullInjectionTypes,
       ),
@@ -573,6 +605,11 @@ class Assistant {
     'customHeaders': customHeaders,
     'customBody': customBody,
     'enableMemory': enableMemory,
+    'injectMemoryProfile': injectMemoryProfile,
+    if (injectCoreMemory != null) 'injectCoreMemory': injectCoreMemory,
+    'autoRecallLongTermMemory': autoRecallLongTermMemory,
+    'coreMemoryMaxItems': coreMemoryMaxItems,
+    'coreMemoryTokenBudget': coreMemoryTokenBudget,
     'memoryFullInjectionTypes': MemoryType.values
         .where(memoryFullInjectionTypes.contains)
         .map(MemoryEntry.typeToString)
@@ -739,6 +776,14 @@ class Assistant {
       return const <Map<String, String>>[];
     })(),
     enableMemory: json['enableMemory'] as bool? ?? false,
+    injectMemoryProfile: json['injectMemoryProfile'] as bool? ?? true,
+    injectCoreMemory: json['injectCoreMemory'] as bool?,
+    autoRecallLongTermMemory: json['autoRecallLongTermMemory'] as bool? ?? true,
+    coreMemoryMaxItems: (json['coreMemoryMaxItems'] as int? ?? 6).clamp(0, 50),
+    coreMemoryTokenBudget: (json['coreMemoryTokenBudget'] as int? ?? 240).clamp(
+      1,
+      2000,
+    ),
     memoryFullInjectionTypes: Set<MemoryType>.unmodifiable(
       MemoryType.values.where(
         (type) =>

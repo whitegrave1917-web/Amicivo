@@ -10,7 +10,7 @@ import 'memory_tools.dart';
 import 'memory_trace.dart';
 
 /// Smart Add action (§12.6).
-enum SmartAddAction { neu, merge, conflict, skip }
+enum SmartAddAction { neu, merge, update, conflict, skip }
 
 /// Parsed / resolved decision for one candidate item.
 class SmartAddDecision {
@@ -20,6 +20,7 @@ class SmartAddDecision {
     this.mergedContent,
     this.relatedIds = const <String>[],
     this.degraded = false,
+    this.metadata = const MemoryMetadata(),
   });
 
   final SmartAddAction action;
@@ -27,6 +28,7 @@ class SmartAddDecision {
   final String? mergedContent;
   final List<String> relatedIds;
   final bool degraded;
+  final MemoryMetadata metadata;
 }
 
 /// Result of applying one Smart Add decision.
@@ -55,6 +57,8 @@ class SmartAddResult {
         return {'action': 'NEW', 'id': id, 'content': content};
       case SmartAddAction.merge:
         return {'action': 'MERGE', 'id': id, 'content': content};
+      case SmartAddAction.update:
+        return {'action': 'UPDATE', 'id': id, 'content': content};
       case SmartAddAction.conflict:
         return {
           'action': 'CONFLICT',
@@ -73,12 +77,14 @@ class SmartAddItem {
     required this.content,
     required this.scope,
     this.assistantId,
+    this.metadata = const MemoryMetadata(),
   });
 
   final MemoryType type;
   final String content;
   final MemoryScope scope;
   final String? assistantId;
+  final MemoryMetadata metadata;
 }
 
 /// Smart Add: candidate retrieval, LLM judge, NEW/MERGE/CONFLICT/SKIP (§12.6).
@@ -267,6 +273,8 @@ class MemorySmartAdd {
         return SmartAddAction.neu;
       case 'MERGE':
         return SmartAddAction.merge;
+      case 'UPDATE':
+        return SmartAddAction.update;
       case 'CONFLICT':
         return SmartAddAction.conflict;
       case 'SKIP':
@@ -295,14 +303,22 @@ class MemorySmartAdd {
     ];
     final mergeTargets = mergeableIds ?? candidateIds;
 
-    if (action == SmartAddAction.merge || action == SmartAddAction.conflict) {
+    if (action == SmartAddAction.merge ||
+        action == SmartAddAction.update ||
+        action == SmartAddAction.conflict) {
       if (targetId == null || !mergeTargets.contains(targetId)) {
+        if (action == SmartAddAction.update) {
+          return const SmartAddDecision(
+            action: SmartAddAction.skip,
+            degraded: true,
+          );
+        }
         action = SmartAddAction.neu;
         targetId = null;
         merged = null;
       }
     }
-    if (action == SmartAddAction.merge) {
+    if (action == SmartAddAction.merge || action == SmartAddAction.update) {
       final mc = merged?.trim() ?? '';
       if (mc.isEmpty) {
         return const SmartAddDecision(
@@ -317,6 +333,7 @@ class MemorySmartAdd {
       mergedContent: merged,
       relatedIds: related,
       degraded: decision.degraded,
+      metadata: decision.metadata,
     );
   }
 
@@ -335,14 +352,15 @@ class MemorySmartAdd {
       }
     }
     final target = decoded['targetId']?.toString();
-    final merged = decoded['mergedContent']?.toString();
+    final merged = decoded['mergedContent'];
     return SmartAddDecision(
       action: action,
       targetId: (target == null || target.isEmpty || target == 'null')
           ? null
           : target,
-      mergedContent: merged,
+      mergedContent: merged is String ? merged : null,
       relatedIds: related,
+      metadata: MemoryMetadata.fromPayload(decoded),
     );
   }
 
@@ -376,7 +394,10 @@ class MemorySmartAdd {
         targetId: (target == null || target.isEmpty || target == 'null')
             ? null
             : target,
-        mergedContent: map['mergedContent']?.toString(),
+        mergedContent: map['mergedContent'] is String
+            ? map['mergedContent'] as String
+            : null,
+        metadata: MemoryMetadata.fromPayload(map),
         relatedIds: related,
       );
     }
@@ -423,6 +444,7 @@ class MemorySmartAdd {
     required MemorySource source,
     MemoryTraceStep? traceStep,
     Set<String>? mergeableIds,
+    List<MemoryEntry> candidates = const [],
   }) async {
     final normalized = normalizeDecision(
       decision,
@@ -438,6 +460,18 @@ class MemorySmartAdd {
           reason: normalized.degraded ? 'duplicate' : null,
         );
       case SmartAddAction.neu:
+        final duplicate = await chatRepository.findExactMemory(
+          assistantId: item.assistantId,
+          type: item.type,
+          contentNormalized: MemoryEntry.normalizeContent(item.content),
+        );
+        if (duplicate != null) {
+          return SmartAddResult(
+            action: SmartAddAction.skip,
+            id: duplicate.id,
+            reason: 'duplicate',
+          );
+        }
         final created = await repository.create(
           scope: item.scope,
           assistantId: item.scope == MemoryScope.assistant
@@ -446,6 +480,7 @@ class MemorySmartAdd {
           type: item.type,
           content: item.content,
           source: source,
+          metadata: item.metadata.withClassification(normalized.metadata),
         );
         for (final rid in normalized.relatedIds) {
           await repository.linkBidirectional(created.id, rid);
@@ -473,31 +508,51 @@ class MemorySmartAdd {
           content: created.content,
         );
       case SmartAddAction.merge:
+      case SmartAddAction.update:
         final before = traceStep == null
             ? null
             : await _contentBefore(normalized.targetId);
-        final updated = await repository.updateContent(
+        final updated = await repository.applyClassifiedContent(
           normalized.targetId!,
           normalized.mergedContent!.trim(),
+          classification: normalized.metadata,
+          expected: candidates
+              .where((entry) => entry.id == normalized.targetId)
+              .firstOrNull,
         );
+        if (updated == null) {
+          return const SmartAddResult(
+            action: SmartAddAction.skip,
+            reason: 'stale_target',
+          );
+        }
         traceStep?.addMutation(
           MemoryTraceMutation(
             kind: MemoryTraceMutationKind.memoryMerged,
-            targetId: updated?.id ?? normalized.targetId,
+            targetId: updated.id,
             label: typeLabel,
             before: before,
-            after: updated?.content ?? normalized.mergedContent,
+            after: updated.content,
           ),
         );
         return SmartAddResult(
-          action: SmartAddAction.merge,
-          id: updated?.id ?? normalized.targetId,
-          content: updated?.content ?? normalized.mergedContent,
+          action: normalized.action,
+          id: updated.id,
+          content: updated.content,
         );
       case SmartAddAction.conflict:
         final oldId = normalized.targetId!;
         final before = traceStep == null ? null : await _contentBefore(oldId);
-        await repository.archive(oldId);
+        final archived = await repository.archive(
+          oldId,
+          expected: candidates.where((entry) => entry.id == oldId).firstOrNull,
+        );
+        if (!archived) {
+          return const SmartAddResult(
+            action: SmartAddAction.skip,
+            reason: 'stale_target',
+          );
+        }
         final created = await repository.create(
           scope: item.scope,
           assistantId: item.scope == MemoryScope.assistant
@@ -506,6 +561,7 @@ class MemorySmartAdd {
           type: item.type,
           content: item.content,
           source: source,
+          metadata: item.metadata.withClassification(normalized.metadata),
         );
         await repository.linkBidirectional(created.id, oldId);
         for (final rid in normalized.relatedIds) {
@@ -618,6 +674,7 @@ class MemorySmartAdd {
       mergeableIds: mergeableIds,
       source: source,
       traceStep: traceStep,
+      candidates: candidates,
     );
   }
 
@@ -660,6 +717,7 @@ class MemorySmartAdd {
         if (item.type == MemoryType.identity &&
             (r.action == SmartAddAction.neu ||
                 r.action == SmartAddAction.merge ||
+                r.action == SmartAddAction.update ||
                 r.action == SmartAddAction.conflict)) {
           identityChanged = true;
         }
@@ -784,11 +842,13 @@ class MemorySmartAdd {
         mergeableIds: mergeableIds,
         source: source,
         traceStep: traceStep,
+        candidates: perItemCandidates[i],
       );
       results.add(result);
       if (item.type == MemoryType.identity &&
           (result.action == SmartAddAction.neu ||
               result.action == SmartAddAction.merge ||
+              result.action == SmartAddAction.update ||
               result.action == SmartAddAction.conflict)) {
         identityChanged = true;
       }

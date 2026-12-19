@@ -86,6 +86,70 @@ class _Builder extends MessageBuilderService {
 
 void main() {
   test(
+    'OpenAI compatible providers separate memory independent of hostname',
+    () {
+      ProviderConfig config(
+        String baseUrl,
+        ProviderKind kind, {
+        bool responses = false,
+      }) => ProviderConfig(
+        id: 'custom',
+        name: 'custom',
+        enabled: true,
+        apiKey: 'test',
+        baseUrl: baseUrl,
+        providerType: kind,
+        useResponseApi: responses,
+      );
+      expect(
+        shouldSeparateOpenAIMemory(
+          config('https://api.ofox.ai/v1', ProviderKind.openai),
+          'gpt-4o',
+        ),
+        isTrue,
+      );
+      expect(
+        shouldSeparateOpenAIMemory(
+          config('https://another.example/v1', ProviderKind.openai),
+          'gpt-4o',
+        ),
+        isTrue,
+      );
+      expect(
+        shouldSeparateOpenAIMemory(
+          config('https://api.openai.com/v1', ProviderKind.openai),
+          'gpt-4o',
+        ),
+        isTrue,
+      );
+      expect(
+        shouldSeparateOpenAIMemory(
+          config(
+            'https://another.example/v1',
+            ProviderKind.openai,
+            responses: true,
+          ),
+          'gpt-4o',
+        ),
+        isTrue,
+      );
+      expect(
+        shouldSeparateOpenAIMemory(
+          config('https://api.anthropic.com/v1', ProviderKind.claude),
+          'claude-sonnet',
+        ),
+        isFalse,
+      );
+      expect(
+        shouldSeparateOpenAIMemory(
+          config('https://example.com/v1', ProviderKind.google),
+          'gemini',
+        ),
+        isFalse,
+      );
+    },
+  );
+  test(
     'Kimi OAuth Messages assembly preserves native blocks and recovery',
     () async {
       const model = 'kimi-for-coding';

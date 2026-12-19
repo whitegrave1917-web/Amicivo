@@ -1,5 +1,6 @@
 import 'dart:convert';
 import '../../../core/services/api/request_image_context.dart';
+import '../../../core/services/api/request_history_context.dart';
 import '../../../core/models/chat_message.dart';
 import '../../../core/models/message_part.dart';
 import '../../../core/models/native_compaction.dart';
@@ -101,11 +102,19 @@ class ContextAssemblyPreview {
         }
         continue;
       }
-      for (final segment in segmentsFromTaggedMessage(
-        imageContext?.previewMessage(message) ?? message,
-        estimateTokenCounts: false,
-        elideDataUris: false,
-      )) {
+      for (final segment in [
+        if (message[userMemoryTextKey] case final String memory)
+          ContextSegment(
+            source: ContextSource.memorySnapshot,
+            text: memory,
+            tokens: 0,
+          ),
+        ...segmentsFromTaggedMessage(
+          imageContext?.previewMessage(message) ?? message,
+          estimateTokenCounts: false,
+          elideDataUris: false,
+        ),
+      ]) {
         text.putIfAbsent(segment.source, StringBuffer.new).write(segment.text);
         if (const {
               ContextSource.systemPrompt,

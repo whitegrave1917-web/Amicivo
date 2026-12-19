@@ -556,7 +556,18 @@ Stream<StreamChunk> sendGoogleStream(
             attachDummyWhenMissing: persistGeminiThoughtSigs,
           );
         }
-        contents.add({'role': role, 'parts': parts});
+        // An assistant turn whose only content was a picture contributes
+        // nothing once the pixels are dropped, and Gemini rejects an empty
+        // `parts` list. The model-turn branches above already skip one.
+        if (parts.isNotEmpty || msg[userMemoryTextKey] is String) {
+          contents.add(
+            updateUserMemoryBlock(
+              {'role': role, 'parts': parts},
+              msg[userMemoryTextKey] as String?,
+              gemini: true,
+            ),
+          );
+        }
       } finally {
         RequestHistoryContext.mark(msg, contents.skip(sourceStart));
       }
@@ -1028,7 +1039,16 @@ Stream<StreamChunk> sendGoogleStream(
           attachDummyWhenMissing: persistGeminiThoughtSigs,
         );
       }
-      contents.add({'role': role, 'parts': parts});
+      // Same rule as the non-streaming builder: no empty model turn.
+      if (parts.isNotEmpty || msg[userMemoryTextKey] is String) {
+        contents.add(
+          updateUserMemoryBlock(
+            {'role': role, 'parts': parts},
+            msg[userMemoryTextKey] as String?,
+            gemini: true,
+          ),
+        );
+      }
     } finally {
       RequestHistoryContext.mark(msg, contents.skip(sourceStart));
     }

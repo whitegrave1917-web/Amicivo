@@ -34,6 +34,51 @@ class EmbeddingResult {
 /// `:batchEmbedContents`, and Vertex AI uses `:predict`. Anthropic has no
 /// embeddings API.
 class EmbeddingApiService {
+  /// Text actually sent by the built-in embedding transport. Persistent
+  /// indexes must hash this text, including task prefixes.
+  static String documentInputText(
+    ProviderConfig config,
+    String modelId,
+    String text,
+  ) =>
+      ProviderConfig.classify(config.id, explicitType: config.providerType) ==
+              ProviderKind.google &&
+          _takesInstructions(apiModelId(config, modelId))
+      ? _instruct(text, EmbeddingTask.document)
+      : text;
+
+  /// An index cannot certify its text/model identity with body overrides
+  /// that replace those inputs.
+  static bool supportsPersistentIndex(ProviderConfig config, String modelId) {
+    if (ProviderConfig.classify(config.id, explicitType: config.providerType) ==
+        ProviderKind.claude) {
+      return false;
+    }
+    final bodyKeys = {
+      ...ModelOverridePayloadParser.customBodyFromRows(config.customBody).keys,
+      ...ModelOverridePayloadParser.customBody(
+        ModelOverridePayloadParser.modelOverride(
+          config.modelOverrides,
+          modelId,
+        ),
+      ).keys,
+    };
+    return !bodyKeys.any(
+      const {
+        'input',
+        'model',
+        'content',
+        'requests',
+        'instances',
+        'parameters',
+        'dimensions',
+        'outputDimensionality',
+        'taskType',
+        'task_type',
+      }.contains,
+    );
+  }
+
   /// OpenAI-compatible vendors cap inputs per call differently (DashScope
   /// allows 10); this stays under the smallest common limit.
   static const int _openAIBatchSize = 10;
@@ -302,17 +347,80 @@ class EmbeddingApiService {
     return EmbeddingResult(vectors: vectors, promptTokens: tokens);
   }
 
-  static Future<Map<String, dynamic>> _post(
-    http.Client client,
-    Uri url,
+  /// Stable request settings that can change the vector space. The index
+  /// hashes these settings and persists only the digest.
+  static Map<String, Object?> indexIdentity(
     ProviderConfig config,
     String modelId,
-    Map<String, dynamic> body, {
-    required Map<String, String> baseHeaders,
-  }) async {
-    // Provider rows apply to every model, but chat-only fields among them
-    // would make embedding APIs reject the request. The model's own body is
-    // written for this model and applies as is, last.
+  ) {
+    final oauth = config.oauthProvider;
+    if (oauth != null) {
+      config = config.copyWith(baseUrl: oauth.baseUrl);
+    }
+    final kind = ProviderConfig.classify(
+      config.id,
+      explicitType: config.providerType,
+    );
+    final instructed =
+        kind == ProviderKind.google &&
+        _takesInstructions(apiModelId(config, modelId));
+    final body = <String, dynamic>{};
+    _applyCustomBody(body, config, modelId);
+    const credentialNames = {
+      'authorization',
+      'proxy-authorization',
+      'cookie',
+      'api-key',
+      'api_key',
+      'apikey',
+      'x-api-key',
+      'x-goog-api-key',
+      'access_token',
+    };
+    body.removeWhere((key, _) => credentialNames.contains(key.toLowerCase()));
+    final endpoint = requestUrl(config, modelId);
+    final query = Map.of(endpoint.queryParametersAll)
+      ..removeWhere(
+        (key, _) =>
+            key.toLowerCase() == 'key' ||
+            credentialNames.contains(key.toLowerCase()),
+      );
+    final identityEndpoint =
+        endpoint.userInfo.isEmpty &&
+            query.length == endpoint.queryParametersAll.length
+        ? endpoint
+        : endpoint.replace(userInfo: '', queryParameters: query);
+    return {
+      'protocol': kind.name,
+      'endpoint': identityEndpoint.toString(),
+      'oauthProvider': oauth?.name,
+      'oauthAccount': config.oauthCredentials?.accountId,
+      'body': body,
+      'routingHeaders': {
+        for (final entry in customHeaders(
+          config,
+          modelId,
+          baseHeaders: const {},
+        ).entries)
+          if (!credentialNames.contains(entry.key.toLowerCase()))
+            entry.key.toLowerCase(): entry.value,
+      },
+      if (kind == ProviderKind.google) ...{
+        'documentEncoding': instructed
+            ? _instruct('', EmbeddingTask.document)
+            : _geminiTaskType(EmbeddingTask.document),
+        'queryEncoding': instructed
+            ? _instruct('', EmbeddingTask.query)
+            : _geminiTaskType(EmbeddingTask.query),
+      },
+    };
+  }
+
+  static void _applyCustomBody(
+    Map<String, dynamic> body,
+    ProviderConfig config,
+    String modelId,
+  ) {
     CustomRequestMerger.applyBody(
       body,
       ModelOverridePayloadParser.customBodyFromRows(config.customBody)
@@ -327,6 +435,20 @@ class EmbeddingApiService {
         ),
       ),
     );
+  }
+
+  static Future<Map<String, dynamic>> _post(
+    http.Client client,
+    Uri url,
+    ProviderConfig config,
+    String modelId,
+    Map<String, dynamic> body, {
+    required Map<String, String> baseHeaders,
+  }) async {
+    // Provider rows apply to every model, but chat-only fields among them
+    // would make embedding APIs reject the request. The model's own body is
+    // written for this model and applies as is, last.
+    _applyCustomBody(body, config, modelId);
     final res = await client.post(
       url,
       headers: customHeaders(

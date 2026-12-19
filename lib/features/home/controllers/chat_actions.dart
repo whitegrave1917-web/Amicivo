@@ -2101,6 +2101,83 @@ class ChatActions {
     );
   }
 
+  Future<stream_ctrl.GenerationContext> _prepareGenerationContext({
+    required List<ChatMessage> messages,
+    required Map<String, int> versionSelections,
+    required Conversation conversation,
+    required Assistant? assistant,
+    required String? assistantId,
+    required SettingsProvider settings,
+    required String providerKey,
+    required String modelId,
+    required ChatMessage assistantMessage,
+    required bool supportsReasoning,
+    required bool enableReasoning,
+    required bool generateTitleOnFinish,
+    ToolApprovalService? approvalService,
+    AskUserInteractionService? askUserService,
+    ChatInputData? input,
+    String? requiredAttachmentMessageId,
+    String? groupDirective,
+    String? generationRunId,
+    bool omitImages = false,
+    bool isContinuation = false,
+    bool scheduled = false,
+    bool scheduledNotify = true,
+    bool scheduledPreview = true,
+  }) async {
+    final prepared = await messageGenerationService
+        .prepareApiMessagesWithInjections(
+          messages: messages,
+          versionSelections: versionSelections,
+          currentConversation: conversation.copyWith(truncateIndex: -1),
+          settings: settings,
+          assistant: assistant,
+          assistantId: assistantId,
+          providerKey: providerKey,
+          modelId: modelId,
+          approvalService: approvalService,
+          askUserService: askUserService,
+          processingMessageId: assistantMessage.id,
+          requiredAttachmentMessageId: requiredAttachmentMessageId,
+          recallUserMessageId: scheduled || input?.skipMemoryRecall == true
+              ? null
+              : requiredAttachmentMessageId,
+          generationRunId: generationRunId,
+          omitImages: omitImages,
+        );
+    if (groupDirective != null) {
+      prepared.apiMessages.insert(0, {
+        'role': 'system',
+        'content': groupDirective,
+      });
+    }
+    final userImagePaths = messageGenerationService.buildUserImagePaths(
+      input: input,
+      lastUserImagePaths: prepared.lastUserImagePaths,
+      settings: settings,
+      providerKey: providerKey,
+      modelId: modelId,
+    );
+    return messageGenerationService.buildGenerationContext(
+      assistantMessage: assistantMessage,
+      prepared: prepared,
+      userImagePaths: userImagePaths,
+      providerKey: providerKey,
+      modelId: modelId,
+      assistant: assistant,
+      settings: settings,
+      supportsReasoning: supportsReasoning,
+      enableReasoning: enableReasoning,
+      generateTitleOnFinish: generateTitleOnFinish,
+      generationRunId: generationRunId,
+      isContinuation: isContinuation,
+      scheduled: scheduled,
+      scheduledNotify: scheduledNotify,
+      scheduledPreview: scheduledPreview,
+    );
+  }
+
   Future<void> _runSendGeneration({
     required ChatInputData input,
     required Conversation conversation,
@@ -2160,36 +2237,14 @@ class ChatActions {
         userMessage,
         assistantMessage,
       ];
-      final prepared = await messageGenerationService
-          .prepareApiMessagesWithInjections(
-            messages: apiContextMessages,
-            versionSelections: _versionSelections,
-            currentConversation: conversation.copyWith(truncateIndex: -1),
-            settings: settings,
-            assistant: assistant,
-            assistantId: assistantId,
-            providerKey: providerKey,
-            modelId: modelId,
-            approvalService: approvalService,
-            askUserService: askUserService,
-            processingMessageId: assistantMessage.id,
-            requiredAttachmentMessageId: userMessage.id,
-          );
-
-      // Build user image paths
-      final userImagePaths = messageGenerationService.buildUserImagePaths(
-        input: input,
-        lastUserImagePaths: prepared.lastUserImagePaths,
-        settings: settings,
-        providerKey: providerKey,
-        modelId: modelId,
-      );
-
-      // Execute generation
-      final ctx = messageGenerationService.buildGenerationContext(
+      final ctx = await _prepareGenerationContext(
+        messages: apiContextMessages,
+        versionSelections: _versionSelections,
+        conversation: conversation,
+        assistantId: assistantId,
+        approvalService: approvalService,
+        askUserService: askUserService,
         assistantMessage: assistantMessage,
-        prepared: prepared,
-        userImagePaths: userImagePaths,
         providerKey: providerKey,
         modelId: modelId,
         assistant: assistant,
@@ -2201,6 +2256,8 @@ class ChatActions {
         scheduledPreview: scheduledPreview,
         generateTitleOnFinish: true,
         generationRunId: generationRunId,
+        input: input,
+        requiredAttachmentMessageId: userMessage.id,
       );
 
       if (!_activeAssistantMessages.isActive(assistantMessage)) {
@@ -2669,43 +2726,14 @@ class ChatActions {
           enableReasoning: enableReasoning,
         );
 
-        // Prepare API messages
-        final prepared = await messageGenerationService
-            .prepareApiMessagesWithInjections(
-              messages: turnMessages,
-              omitImages: omitImages,
-              versionSelections: regenerationVersionSelections,
-              currentConversation: conversation.copyWith(truncateIndex: -1),
-              settings: settings,
-              assistant: assistant,
-              assistantId: assistantId,
-              providerKey: providerKey,
-              modelId: modelId,
-              approvalService: regenApprovalService,
-              askUserService: regenAskUserService,
-              processingMessageId: assistantMessage.id,
-            );
-        if (groupDirective != null) {
-          prepared.apiMessages.insert(0, {
-            'role': 'system',
-            'content': groupDirective,
-          });
-        }
-
-        // Build user image paths
-        final userImagePaths = messageGenerationService.buildUserImagePaths(
-          input: null,
-          lastUserImagePaths: prepared.lastUserImagePaths,
-          settings: settings,
-          providerKey: providerKey,
-          modelId: modelId,
-        );
-
-        // Execute generation
-        final ctx = messageGenerationService.buildGenerationContext(
+        final ctx = await _prepareGenerationContext(
+          messages: turnMessages,
+          versionSelections: regenerationVersionSelections,
+          conversation: conversation,
+          assistantId: assistantId,
+          approvalService: regenApprovalService,
+          askUserService: regenAskUserService,
           assistantMessage: assistantMessage,
-          prepared: prepared,
-          userImagePaths: userImagePaths,
           providerKey: providerKey,
           modelId: modelId,
           assistant: assistant,
@@ -2717,6 +2745,8 @@ class ChatActions {
           scheduledPreview: scheduledPreview,
           generateTitleOnFinish: false,
           generationRunId: begin.runId,
+          omitImages: omitImages,
+          groupDirective: groupDirective,
         );
 
         if (!_activeAssistantMessages.isActive(assistantMessage)) {
@@ -2914,33 +2944,14 @@ class ChatActions {
       _bindFileProcessingCallbacks();
       final apiContextMessages = List<ChatMessage>.of(completeMessages);
       apiContextMessages[contextIndex] = streamingMessage;
-      final prepared = await messageGenerationService
-          .prepareApiMessagesWithInjections(
-            messages: apiContextMessages,
-            versionSelections: _versionSelections,
-            currentConversation: conversation.copyWith(truncateIndex: -1),
-            settings: settings,
-            assistant: assistant,
-            assistantId: assistant?.id,
-            providerKey: providerKey,
-            modelId: modelId,
-            approvalService: approvalService,
-            askUserService: askUserService,
-            processingMessageId: streamingMessage.id,
-          );
-
-      final userImagePaths = messageGenerationService.buildUserImagePaths(
-        input: null,
-        lastUserImagePaths: prepared.lastUserImagePaths,
-        settings: settings,
-        providerKey: providerKey,
-        modelId: modelId,
-      );
-
-      final ctx = messageGenerationService.buildGenerationContext(
+      final ctx = await _prepareGenerationContext(
+        messages: apiContextMessages,
+        versionSelections: _versionSelections,
+        conversation: conversation,
+        assistantId: assistant?.id,
+        approvalService: approvalService,
+        askUserService: askUserService,
         assistantMessage: streamingMessage,
-        prepared: prepared,
-        userImagePaths: userImagePaths,
         providerKey: providerKey,
         modelId: modelId,
         assistant: assistant,
@@ -3424,6 +3435,7 @@ class ChatActions {
             modelId: ctx.modelId,
             assistantId: assistantId,
             messagesOverride: messages,
+            memoryRecall: ctx.memoryRecall,
           );
           return preview.apiMessages;
         }

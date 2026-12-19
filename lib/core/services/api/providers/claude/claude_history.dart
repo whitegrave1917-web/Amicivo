@@ -461,7 +461,9 @@ class ClaudeHistory {
             : <Map<String, dynamic>>[],
       );
       RequestHistoryContext.mark(m, [plainMessage]);
-      out.add(plainMessage);
+      out.add(
+        updateUserMemoryBlock(plainMessage, m[userMemoryTextKey] as String?),
+      );
     }
 
     if (turn != null && turn.emitted < turn.responses.length) {

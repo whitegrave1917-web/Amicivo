@@ -354,6 +354,12 @@ void main() {
             'content': 'User is a Flutter developer.',
             'source': 'extracted',
             'relatedIds': ['mem_archiv01'],
+            'metadata': {
+              'sourceConversationId': 'original-chat',
+              'importance': 'high',
+              'stability': 'stable',
+              'lastVerifiedAt': t1,
+            },
             'createdAt': t0,
             'updatedAt': t1,
           },
@@ -417,6 +423,14 @@ void main() {
       final archived = memories.firstWhere((row) => row.id == 'mem_archiv01');
       expect(jsonDecode(archived.payload)['status'], 'archived');
       expect(jsonDecode(archived.payload)['relatedIds'], ['mem_global01']);
+      expect(jsonDecode(archived.payload).containsKey('metadata'), isFalse);
+      final active = memories.firstWhere((row) => row.id == 'mem_global01');
+      expect(jsonDecode(active.payload)['metadata'], {
+        'sourceConversationId': 'original-chat',
+        'importance': 'high',
+        'stability': 'stable',
+        'lastVerifiedAt': 1786099280106000,
+      });
     });
 
     test('24: merge drops content dupes, remaps ids, rewrites relatedIds', () {

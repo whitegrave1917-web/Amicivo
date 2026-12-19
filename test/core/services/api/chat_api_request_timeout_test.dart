@@ -6,6 +6,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:Cuplivo/core/providers/settings_provider.dart';
 import 'package:Cuplivo/core/services/api/chat_api_service.dart';
 import 'package:Cuplivo/core/services/api/request_timeout.dart';
+import 'package:Cuplivo/core/services/memory/memory_router.dart';
+import 'package:Cuplivo/core/services/memory/memory_router_model.dart';
 
 const _messages = [
   {'role': 'user', 'content': 'Summarize this history.'},
@@ -59,7 +61,12 @@ Map<String, dynamic> _response(bool native) => native
 
 void main() {
   for (final native in [false, true]) {
-    for (final mode in ['headers pending', 'continuous body', 'user cancel']) {
+    for (final mode in [
+      'headers pending',
+      'continuous body',
+      'user cancel',
+      if (!native) 'router headers pending',
+    ]) {
       test(
         'request deadline cancels the transport: native=$native $mode',
         () async {
@@ -102,7 +109,7 @@ void main() {
                 if (started) return;
                 started = true;
                 received.complete();
-                if (mode == 'headers pending') return;
+                if (mode.endsWith('headers pending')) return;
                 socket.write(
                   'HTTP/1.1 200 OK\r\n'
                   'Content-Type: application/json\r\n'
@@ -118,7 +125,28 @@ void main() {
               onError: (Object _) => closed(),
             );
           });
-          const timeout = Duration(milliseconds: 500);
+          // The first provider request in this isolate also initializes the
+          // model resolver. Leave time for it before testing socket teardown.
+          final timeout = mode == 'headers pending' && !native
+              ? const Duration(seconds: 2)
+              : const Duration(milliseconds: 500);
+          if (mode == 'router headers pending') {
+            final route =
+                MemoryRouter(
+                  timeout: timeout,
+                  model: memoryRouterModel(
+                    config: _config(server.port),
+                    modelId: 'gpt-4o-mini',
+                  ),
+                ).route(
+                  currentMessage: 'Recall an earlier conversation',
+                  allowedTargets: const {MemoryRouteTarget.conversationHistory},
+                );
+            await received.future.timeout(const Duration(seconds: 5));
+            expect((await route).failure, MemoryRouterFailure.timeout);
+            await disconnected.future.timeout(const Duration(seconds: 5));
+            return;
+          }
           final future = _request(
             _config(server.port),
             native: native,

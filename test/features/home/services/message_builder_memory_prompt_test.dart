@@ -11,12 +11,17 @@ import 'package:Cuplivo/core/models/chat_message.dart';
 import 'package:Cuplivo/core/models/message_part.dart';
 import 'package:Cuplivo/core/models/conversation.dart';
 import 'package:Cuplivo/core/models/memory_entry.dart';
+import 'package:Cuplivo/core/models/user_profile_field.dart';
 import 'package:Cuplivo/core/providers/settings_provider.dart';
 import 'package:Cuplivo/core/services/chat/chat_service.dart';
 import 'package:Cuplivo/core/services/logging/context_log_models.dart';
 import 'package:Cuplivo/core/services/logging/context_logger.dart';
 import 'package:Cuplivo/core/services/memory/memory_block_builder.dart';
 import 'package:Cuplivo/core/services/memory/memory_prompts.dart';
+import 'package:Cuplivo/core/services/api/providers/openai/responses_request.dart';
+import 'package:Cuplivo/core/services/api/providers/openai/openai_provider.dart';
+import 'package:Cuplivo/core/services/api/request_history_context.dart';
+import 'package:Cuplivo/core/services/api/request_image_context.dart';
 import 'package:Cuplivo/features/home/services/message_builder_service.dart';
 import 'package:Cuplivo/features/home/services/ocr_service.dart';
 import 'package:drift/drift.dart' show driftRuntimeOptions;
@@ -24,6 +29,7 @@ import 'package:drift/native.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:syncfusion_flutter_pdf/pdf.dart';
 
@@ -84,6 +90,21 @@ class _CountingPromptRepository extends ChatDatabaseRepository {
       payload: payload,
       carriesMemorySnapshot: carriesMemorySnapshot,
     );
+  }
+}
+
+class _FailingSnapshotRepository extends _CountingPromptRepository {
+  _FailingSnapshotRepository(super.database);
+
+  bool failSnapshotRead = false;
+
+  @override
+  Future<({List<UserProfileField> profile, List<MemoryEntry> memories})>
+  readMemorySnapshotData({required String assistantId}) {
+    if (failSnapshotRead) {
+      return Future.error(StateError('injected memory read failure'));
+    }
+    return super.readMemorySnapshotData(assistantId: assistantId);
   }
 }
 
@@ -477,6 +498,353 @@ void main() {
       'content': content,
       MessageBuilderService.internalRevisionIdKey: id,
     };
+
+    test('Responses leaves an unrecognized frozen prefix intact', () {
+      final message = userTurn('unknown', 'historical user text');
+      ContextSegmentTags.replaceWithSingle(
+        message,
+        source: ContextSource.memorySnapshot,
+        length: (message['content'] as String).length,
+      );
+      final messages = [message];
+      buildService().separateResponsesMemory(messages);
+      expect(messages, hasLength(1));
+      expect(messages.single['content'], 'historical user text');
+    });
+
+    test(
+      'failed snapshot read preserves frozen memory and never writes a new snapshot',
+      () async {
+        await seedAssistant('assistant-1');
+        await putEntry(id: 'mem_01', content: 'Original memory.');
+        final conversation = await seedConversation('conv-failure');
+        final first = await seedUserMessage(
+          id: 'failure-u1',
+          conversationId: conversation.id,
+          content: 'first',
+        );
+        final next = await seedUserMessage(
+          id: 'failure-u2',
+          conversationId: conversation.id,
+          content: 'second',
+          messageOrder: 1,
+        );
+        final repository = _FailingSnapshotRepository(database);
+        final initial = [userTurn(first.id, first.content)];
+        await runTurn(
+          initial,
+          conversation: conversation,
+          messages: [first],
+          repository: repository,
+        );
+        final frozenBefore = (await chatRepository.getMessagePrompt(first.id))!;
+        expect(frozenBefore.carriesMemorySnapshot, isTrue);
+        repository.promptWrites.clear();
+        repository.failSnapshotRead = true;
+
+        final request = [
+          userTurn(first.id, first.content),
+          userTurn(next.id, next.content),
+        ];
+        await runTurn(
+          request,
+          conversation: conversation,
+          messages: [first, next],
+          repository: repository,
+        );
+
+        expect(request.first['content'], frozenBefore.payload);
+        expect(request.last['content'], 'second');
+        final frozenAfter = (await chatRepository.getMessagePrompt(first.id))!;
+        expect(frozenAfter.payload, frozenBefore.payload);
+        expect(frozenAfter.carriesMemorySnapshot, isTrue);
+        final newPrompt = await chatRepository.getMessagePrompt(next.id);
+        expect(newPrompt?.carriesMemorySnapshot, isFalse);
+        expect(newPrompt?.payload, 'second');
+        expect(repository.promptWrites, isNot(contains(first.id)));
+        expect((await chatRepository.getMessage(first.id))?.content, 'first');
+        expect((await chatRepository.getMessage(next.id))?.content, 'second');
+      },
+    );
+
+    test(
+      'Responses separates frozen memory from real user input across turns',
+      () async {
+        await seedAssistant('assistant-1');
+        await putEntry(id: 'mem_01', content: 'User likes Flutter.');
+        final conversation = await seedConversation('responses-memory');
+        final first = await seedUserMessage(
+          id: 'responses-u1',
+          conversationId: conversation.id,
+          content: 'first',
+        );
+        final next = await seedUserMessage(
+          id: 'responses-u2',
+          conversationId: conversation.id,
+          content: 'second',
+          messageOrder: 1,
+        );
+        final service = buildService(messages: [first, next]);
+        final initial = [userTurn(first.id, first.content)];
+        await runTurn(initial, conversation: conversation, messages: [first]);
+        final originalFrozen = (await chatRepository.getMessagePrompt(
+          first.id,
+        ))!;
+        expect(originalFrozen.carriesMemorySnapshot, isTrue);
+
+        final replay = [
+          userTurn(first.id, first.content),
+          userTurn(next.id, next.content),
+        ];
+        await runTurn(
+          replay,
+          conversation: conversation,
+          messages: [first, next],
+        );
+        replay[0][imageContextOwnerKey] = first.id;
+        replay[1][imageContextOwnerKey] = next.id;
+        final claudeReplay = replay.map(Map<String, dynamic>.of).toList();
+        service.separateResponsesMemory(claudeReplay, contentBlocks: true);
+        service.separateResponsesMemory(claudeReplay, contentBlocks: true);
+        expect(claudeReplay, hasLength(2));
+        expect(claudeReplay.first['content'], 'first');
+        expect(
+          claudeReplay.first[userMemoryTextKey],
+          originalFrozen.payload.substring(
+            0,
+            originalFrozen.payload.length - 'first'.length,
+          ),
+        );
+        expect(claudeReplay.last['content'], 'second');
+        expect(claudeReplay.last.containsKey(userMemoryTextKey), isFalse);
+        service.separateResponsesMemory(replay);
+        service.separateResponsesMemory(replay);
+        expect(replay, hasLength(3));
+        expect(replay[0]['role'], 'user');
+        expect(replay[0]['content'], contains('User likes Flutter.'));
+        expect(replay[1]['content'], 'first');
+        expect(replay[2]['content'], 'second');
+        expect((await chatRepository.getMessage(first.id))?.content, 'first');
+        expect((await chatRepository.getMessage(next.id))?.content, 'second');
+        expect(
+          (await chatRepository.getMessagePrompt(first.id))?.payload,
+          originalFrozen.payload,
+        );
+
+        final body = await buildOpenAIResponsesBody(
+          ProviderConfig(
+            id: 'openai',
+            name: 'OpenAI',
+            enabled: true,
+            apiKey: 'mock',
+            baseUrl: 'https://example.test',
+            providerType: ProviderKind.openai,
+            useResponseApi: true,
+          ),
+          'gpt-4o',
+          replay,
+          stream: false,
+        );
+        final input = body['input'] as List;
+        expect(input, hasLength(3));
+        expect(input[0]['content'], contains('User likes Flutter.'));
+        expect(input[1]['content'], 'first');
+        expect(input[2]['content'], 'second');
+        expect(jsonEncode(body), isNot(contains('_kelivo_')));
+
+        const image =
+            'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jFioAAAAASUVORK5CYII=';
+        final imageBody = await buildOpenAIResponsesBody(
+          ProviderConfig(
+            id: 'openai',
+            name: 'OpenAI',
+            enabled: true,
+            apiKey: 'mock',
+            baseUrl: 'https://example.test',
+            providerType: ProviderKind.openai,
+            useResponseApi: true,
+          ),
+          'gpt-4o',
+          replay,
+          userImagePaths: [image],
+          stream: false,
+        );
+        final imageInput = imageBody['input'] as List;
+        expect(jsonEncode(imageInput[0]), isNot(contains('input_image')));
+        expect(jsonEncode(imageInput[1]), isNot(contains('input_image')));
+        expect(jsonEncode(imageInput[2]), contains('input_image'));
+        expect(jsonEncode(imageInput[2]), contains('second'));
+
+        final history = RequestHistoryContext(
+          currentUserId: next.id,
+          targetMessageId: 'reply',
+          beforeRequest: (_, _, _) async => null,
+          isCancelled: () => false,
+        )..format = HistoryWireFormat.responses;
+        final markedInput = [
+          for (var i = 0; i < input.length; i++)
+            {
+              ...Map<String, dynamic>.from(input[i] as Map),
+              historySourceKey: i < 2 ? first.id : next.id,
+            },
+          {
+            'type': 'function_call',
+            'call_id': 'call-1',
+            'name': 'search',
+            'arguments': '{}',
+          },
+          {'type': 'function_call_output', 'call_id': 'call-1', 'output': 'ok'},
+        ];
+        final projected = history.projectCandidate(
+          {...body, 'input': markedInput},
+          [
+            {
+              'role': 'user',
+              'content': 'first',
+              imageContextOwnerKey: first.id,
+            },
+            {
+              'role': 'user',
+              'content': 'second',
+              imageContextOwnerKey: next.id,
+            },
+          ],
+        );
+        final projectedInput = projected['input'] as List;
+        expect(projectedInput, hasLength(5));
+        expect(jsonEncode(projectedInput[0]), contains('User likes Flutter.'));
+        expect(projectedInput[1]['content'], 'first');
+        expect(projectedInput[2]['content'], 'second');
+        expect(projectedInput[3]['call_id'], 'call-1');
+        expect(projectedInput[4]['call_id'], 'call-1');
+
+        markedInput[0][responsesMemoryItemKey] = true;
+        final moved = history.projectCandidate(
+          {...body, 'input': markedInput},
+          [
+            {
+              'role': 'user',
+              'content': 'first',
+              imageContextOwnerKey: first.id,
+            },
+            {
+              'role': 'user',
+              'content': 'Updated memory',
+              imageContextOwnerKey: next.id,
+              responsesMemoryItemKey: true,
+            },
+            {
+              'role': 'user',
+              'content': 'second',
+              imageContextOwnerKey: next.id,
+            },
+          ],
+        );
+        final movedInput = moved['input'] as List;
+        expect(movedInput, hasLength(5));
+        expect(movedInput[0]['content'], 'first');
+        expect(jsonEncode(movedInput[1]), contains('Updated memory'));
+        expect(movedInput[2]['content'], 'second');
+        expect(jsonEncode(movedInput), isNot(contains('User likes Flutter.')));
+        expect(movedInput[3]['call_id'], 'call-1');
+        expect(movedInput[4]['call_id'], 'call-1');
+        expect(
+          jsonEncode(RequestHistoryContext.stripSources(moved)),
+          isNot(contains(responsesMemoryItemKey)),
+        );
+
+        final disabled = [
+          userTurn(first.id, first.content),
+          userTurn(next.id, next.content),
+        ];
+        await runTurn(
+          disabled,
+          conversation: conversation,
+          messages: [first, next],
+          who: assistant.copyWith(enableMemory: false),
+        );
+        service.separateResponsesMemory(disabled);
+        expect(disabled, hasLength(2));
+        expect(disabled[0]['content'], 'first');
+        expect(disabled[1]['content'], 'second');
+      },
+    );
+
+    test(
+      'Chat Completions sends frozen memory separately and preserves user text',
+      () async {
+        await seedAssistant('assistant-1');
+        await putEntry(id: 'mem_chat', content: 'Likes blueberries.');
+        final conversation = await seedConversation('chat-memory');
+        final first = await seedUserMessage(
+          id: 'chat-u1',
+          conversationId: conversation.id,
+          content: 'first',
+        );
+        final next = await seedUserMessage(
+          id: 'chat-u2',
+          conversationId: conversation.id,
+          content: 'second',
+          messageOrder: 1,
+        );
+        await runTurn(
+          [userTurn(first.id, first.content)],
+          conversation: conversation,
+          messages: [first],
+        );
+        final request = [
+          userTurn(first.id, first.content),
+          userTurn(next.id, next.content),
+        ];
+        await runTurn(
+          request,
+          conversation: conversation,
+          messages: [first, next],
+        );
+        buildService().separateResponsesMemory(request);
+        buildService().stripInternalRevisionIds(request);
+        final bodies = <Map<String, dynamic>>[];
+        final client = MockClient((request) async {
+          bodies.add(jsonDecode(request.body) as Map<String, dynamic>);
+          return http.Response(
+            jsonEncode({
+              'choices': [
+                {
+                  'index': 0,
+                  'message': {'role': 'assistant', 'content': 'ok'},
+                  'finish_reason': 'stop',
+                },
+              ],
+            }),
+            200,
+          );
+        });
+        addTearDown(client.close);
+        await sendOpenAIStream(
+          client,
+          ProviderConfig(
+            id: 'openai',
+            name: 'OpenAI',
+            enabled: true,
+            apiKey: 'test',
+            baseUrl: 'https://api.ofox.ai/v1',
+            useResponseApi: false,
+          ),
+          'gpt-4o',
+          request,
+          stream: false,
+        ).drain<void>();
+        final messages = bodies.single['messages'] as List;
+        expect(messages, hasLength(3));
+        expect(messages[0]['role'], 'user');
+        expect(messages[0]['content'], contains('Likes blueberries.'));
+        expect(messages[1]['content'], 'first');
+        expect(messages[2]['content'], 'second');
+        expect(jsonEncode(bodies.single), isNot(contains('_kelivo_')));
+        expect((await chatRepository.getMessage(first.id))?.content, 'first');
+        expect((await chatRepository.getMessage(next.id))?.content, 'second');
+      },
+    );
 
     test('enableMemory off injects nothing and records nothing', () async {
       await seedAssistant('assistant-1');

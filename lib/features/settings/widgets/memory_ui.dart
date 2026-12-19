@@ -20,6 +20,7 @@ import '../../../shared/widgets/ios_tactile.dart';
 import '../../../shared/widgets/section_card.dart';
 import '../../../shared/widgets/ios_tile_button.dart';
 import '../../../utils/platform_utils.dart';
+import '../pages/memory_timeline_page.dart';
 
 final DateFormat memoryEntryDateFormat = DateFormat('yyyy-MM-dd');
 
@@ -1231,6 +1232,7 @@ class MemoryEntryEditForm extends StatefulWidget {
 class _MemoryEntryEditFormState extends State<MemoryEntryEditForm> {
   late final TextEditingController _content;
   late MemoryType _type;
+  MemoryImportance? _manualImportance;
   late MemoryScope _scope;
   String? _assistantId;
   bool _saving = false;
@@ -1241,6 +1243,7 @@ class _MemoryEntryEditFormState extends State<MemoryEntryEditForm> {
     final existing = widget.existing;
     _content = TextEditingController(text: existing?.content ?? '');
     _type = existing?.type ?? MemoryType.identity;
+    _manualImportance = existing?.metadata.manualImportance;
     _scope = existing?.scope ?? widget.defaultScope;
     _assistantId = existing?.assistantId ?? widget.defaultAssistantId;
   }
@@ -1283,6 +1286,7 @@ class _MemoryEntryEditFormState extends State<MemoryEntryEditForm> {
           type: nextType,
           content: text,
           source: MemorySource.manual,
+          metadata: MemoryMetadata(manualImportance: _manualImportance),
         );
       } else {
         final scopeKindChanged = nextScope != existing.scope;
@@ -1301,6 +1305,9 @@ class _MemoryEntryEditFormState extends State<MemoryEntryEditForm> {
         // Writes are independent of the sheet/dialog staying open.
         if (text != existing.content) {
           await mp.updateContent(existing.id, text);
+        }
+        if (_manualImportance != existing.metadata.manualImportance) {
+          await mp.updateManualImportance(existing.id, _manualImportance);
         }
         if (nextType != existing.type) {
           await mp.updateType(existing.id, nextType);
@@ -1349,6 +1356,25 @@ class _MemoryEntryEditFormState extends State<MemoryEntryEditForm> {
               label: memoryTypeLabel(l10n, t),
               selected: _type == t,
               onTap: () => setState(() => _type = t),
+            ),
+        ],
+      ),
+      const SizedBox(height: 16),
+      MemorySectionLabel(text: l10n.memoryImportanceTitle),
+      Wrap(
+        spacing: 8,
+        runSpacing: 8,
+        children: [
+          for (final importance in [null, ...MemoryImportance.values])
+            MemorySelectChip(
+              label: switch (importance) {
+                null => l10n.memoryImportanceAuto,
+                MemoryImportance.low => l10n.memoryImportanceLow,
+                MemoryImportance.normal => l10n.memoryImportanceNormal,
+                MemoryImportance.high => l10n.memoryImportanceHigh,
+              },
+              selected: _manualImportance == importance,
+              onTap: () => setState(() => _manualImportance = importance),
             ),
         ],
       ),
@@ -1714,6 +1740,13 @@ class MemoryEntryCard extends StatelessWidget {
                         : () => _toggleScope(context),
                   ),
                   const Spacer(),
+                  if (!selectable)
+                    _IconAction(
+                      icon: Lucide.History,
+                      color: cs.onSurfaceVariant,
+                      tooltip: l10n.memoryTimelineTitle,
+                      onTap: () => openMemoryTimeline(context, entry.id),
+                    ),
                   if (onEdit != null)
                     _IconAction(
                       icon: Lucide.Pencil,

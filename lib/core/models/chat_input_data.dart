@@ -21,6 +21,7 @@ class ChatInputData {
   final List<DocumentAttachment> documents; // selected files
   final DraftSubmission? draftSubmission;
   final UiContextAttachment? uiContext;
+  final bool skipMemoryRecall;
 
   const ChatInputData({
     required this.text,
@@ -29,6 +30,7 @@ class ChatInputData {
     this.documents = const [],
     this.draftSubmission,
     this.uiContext,
+    this.skipMemoryRecall = false,
   });
 
   String quotedText(String Function(int) quoteMarker) =>

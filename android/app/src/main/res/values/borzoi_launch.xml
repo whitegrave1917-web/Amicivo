@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The first native and Flutter frames share this burgundy. -->
+    <color name="borzoi_launch_surface">#41101E</color>
+    <style name="BorzoiLaunchTheme" parent="@style/LaunchTheme">
+        <item name="android:windowBackground">@drawable/borzoi_launch_background</item>
+        <item name="android:windowDrawsSystemBarBackgrounds">true</item>
+        <item name="android:statusBarColor">@color/borzoi_launch_surface</item>
+        <item name="android:navigationBarColor">@color/borzoi_launch_surface</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar">false</item>
+    </style>
+    <style name="BorzoiNormalTheme" parent="@style/NormalTheme">
+        <item name="android:windowBackground">@color/borzoi_launch_surface</item>
+    </style>
+</resources>

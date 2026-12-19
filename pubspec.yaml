@@ -262,6 +262,8 @@ flutter:
     - path: assets/update/windows.ps1
       platforms: [windows]
     - assets/app_icon.png
+    - path: assets/amicivo/launch_atlas.png
+      platforms: [android]
     - assets/app_icon_about.png
     - assets/app_icon.ico
     - assets/icon_mac.png

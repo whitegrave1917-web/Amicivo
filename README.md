@@ -1,3 +1,14 @@
+# Amicivo 🐾
+
+[简体中文](README_ZH_CN.md) · Personal fork of [Cuplivo 6.0](https://github.com/cuplivo/cuplivo/tree/da61772e4f279a47279645e6578bc222c3c31524)
+
+- **Memory** — Configure the recall router separately, search memories and past chats, and inspect recall results beside each reply.
+- **Android companion** — Open a vision chat and choose **+ → Borzoi**. Tap to rate a screenshot, double-tap to pet the dog, or hold to ask a question, explain the screen or translate it. Screenshots go to the selected model and stay in the chat.
+
+The original Cuplivo documentation follows. Its download links point to upstream builds. This source tree uses the upstream Android application ID by default. Use a distinct ID to install alongside Cuplivo.
+
+---
+
 <div align="center">
 
 <img src="assets/app_icon.png" alt="Cuplivo" width="112" />

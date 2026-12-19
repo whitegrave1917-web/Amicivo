@@ -51,6 +51,10 @@ void main() {
   testWidgets('injection count uses a tip icon instead of a subtitle', (
     tester,
   ) async {
+    tester.view.physicalSize = const Size(800, 1600);
+    addTearDown(tester.view.resetPhysicalSize);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetDevicePixelRatio);
     final settings = await _createSettings();
     await tester.pumpWidget(_wrap(settings, locale: const Locale('en')));
     await tester.pumpAndSettle();
@@ -95,6 +99,28 @@ void main() {
 
     final field = tester.widget<TextField>(find.byType(TextField));
     expect(field.controller!.text, MemoryPrompts.rulesEn);
+  });
+
+  testWidgets('Router edits only the active language and resets to default', (
+    tester,
+  ) async {
+    final settings = await _createSettings();
+    await settings.setMemoryPromptLang('zh');
+    await tester.pumpWidget(_wrap(settings, locale: const Locale('zh')));
+    final l10n = await AppLocalizations.delegate.load(const Locale('zh'));
+    await _openRulesEditor(tester, 'Memory Router');
+    final field = find.byType(TextField);
+    expect(
+      tester.widget<TextField>(field).controller!.text,
+      MemoryPrompts.routerZh,
+    );
+    await tester.enterText(field, '按主题查询');
+    await tester.tap(find.byTooltip(l10n.memoryPromptEditSave));
+    await tester.pumpAndSettle();
+    expect(settings.memoryRouterPromptZh, '按主题查询');
+    expect(settings.memoryRouterPromptEn, MemoryPrompts.routerEn);
+    await settings.resetMemoryRouterPromptZh();
+    expect(settings.memoryRouterPromptZh, MemoryPrompts.routerZh);
   });
 
   testWidgets('saving writes only the active language template', (

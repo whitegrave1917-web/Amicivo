@@ -40,6 +40,7 @@ Map<String, dynamic> copyChatCompletionMessage(Map<String, dynamic> m) {
     'role': role,
     'content': m.containsKey('content') ? (m['content'] ?? '') : '',
     if (m[historySourceKey] != null) historySourceKey: m[historySourceKey],
+    if (m[responsesMemoryItemKey] == true) responsesMemoryItemKey: true,
     if (m[imageContextOwnerKey] != null)
       imageContextOwnerKey: m[imageContextOwnerKey],
   };

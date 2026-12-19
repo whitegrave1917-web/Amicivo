@@ -154,6 +154,7 @@ void main() {
   Future<AppLocalizations> pumpSheet(
     WidgetTester tester, {
     Conversation? conversation,
+    VoidCallback? onBorzoi,
     VoidCallback? onCamera,
     VoidCallback? onPhotos,
     VoidCallback? onUpload,
@@ -192,6 +193,7 @@ void main() {
                 assistantId: assistantId,
                 conversationId: conversation?.id,
                 members: members,
+                onBorzoi: onBorzoi,
                 onCamera: onCamera,
                 onPhotos: onPhotos,
                 onUpload: onUpload,
@@ -243,9 +245,24 @@ void main() {
   ) async {
     final l10n = await pumpSheet(tester, onUpload: () {});
 
+    expect(find.text(l10n.borzoiTitle), findsNothing);
     expect(find.text(l10n.bottomToolsSheetCamera), findsNothing);
     expect(find.text(l10n.bottomToolsSheetPhotos), findsNothing);
     expect(find.text(l10n.bottomToolsSheetUpload), findsOneWidget);
+  });
+
+  testWidgets('Borzoi opens once alongside all media actions', (tester) async {
+    var taps = 0;
+    final l10n = await pumpSheet(
+      tester,
+      onCamera: () {},
+      onPhotos: () {},
+      onUpload: () {},
+      onBorzoi: () => taps++,
+    );
+    await tester.tap(find.text(l10n.borzoiTitle));
+    await tester.pumpAndSettle();
+    expect(taps, 1);
   });
 
   testWidgets(

@@ -487,6 +487,7 @@ class AssistantProvider extends ChangeNotifier {
       temperature: null,
       topP: null,
       limitContextMessages: false,
+      injectCoreMemory: true,
     );
     if (!_isLoaded) await loaded;
     _assistants.add(a);

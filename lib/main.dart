@@ -69,6 +69,7 @@ import 'core/providers/external_backup_auto_provider.dart';
 import 'core/services/backup/backup_secure_password_store.dart';
 import 'core/services/backup/backup_partials.dart';
 import 'core/services/memory/memory_pipeline.dart';
+import 'core/services/memory/memory_embedding_index_owner.dart';
 import 'core/services/memory/memory_repository.dart';
 import 'core/providers/s3_backup_provider.dart';
 import 'core/providers/backup_reminder_provider.dart';
@@ -129,6 +130,7 @@ import 'features/sync/widgets/sync_arrival_announcer.dart';
 import 'shared/widgets/restore_failure_screen.dart';
 import 'shared/widgets/restore_progress_screen.dart';
 import 'shared/widgets/startup_progress_screen.dart';
+import 'shared/widgets/borzoi_startup_screen.dart';
 import 'shared/widgets/windows_data_directory_startup.dart';
 import 'core/services/storage/windows_data_directory.dart';
 import 'shared/widgets/restore_outcome_notice.dart';
@@ -366,8 +368,27 @@ void _wireWorkspaceServices(BuildContext ctx) {
 Future<void> main(List<String> arguments) async {
   await runZoned(
     () async {
+      ValueNotifier<Widget?>? launchHome;
+
+      void showStartupPage(Widget page) {
+        // Restore, database-upgrade and error screens own their presentation.
+        launchHome = null;
+        runApp(page);
+      }
+
       try {
         WidgetsFlutterBinding.ensureInitialized();
+        if (Platform.isAndroid) {
+          try {
+            final art = await BorzoiStartupScreen.loadArt();
+            final home = ValueNotifier<Widget?>(null);
+            launchHome = home;
+            runApp(BorzoiStartupScreen(home: home, art: art));
+          } catch (error) {
+            // Decorative assets must never prevent access to the application.
+            stderr.writeln('[LaunchArt] $error');
+          }
+        }
         // Balance polling follows the badge's visibility after each frame.
         VisibilityDetectorController.instance.updateInterval = Duration.zero;
         await DesktopStartupService.prepareLaunch(arguments);
@@ -399,7 +420,7 @@ Future<void> main(List<String> arguments) async {
           await initializeWindowsDataDirectory(showWindow: _showStartupWindow);
         }
         final appDataDirectory = await AppDirectories.getAppDataDirectory();
-        final upgradeProgress = _DatabaseUpgradePresentation();
+        final upgradeProgress = _DatabaseUpgradePresentation(showStartupPage);
         final retained = await AppDirectories.documentsDirectoryFor(
           appDataDirectory,
         );
@@ -409,7 +430,7 @@ Future<void> main(List<String> arguments) async {
               source: retained,
               target: appDataDirectory,
               onUpgradeStage: upgradeProgress.show,
-              onCopying: () => runApp(
+              onCopying: () => showStartupPage(
                 _StartupProgressApp.restore(
                   progress: ValueNotifier<RestoreStartupProgress>((
                     stage: RestoreStartupStage.protectingData,
@@ -420,7 +441,7 @@ Future<void> main(List<String> arguments) async {
             );
             upgradeProgress.finish();
           } catch (error, stackTrace) {
-            runApp(
+            showStartupPage(
               _RestoreFailureApp(
                 report: StartupFailureReport.capture(
                   stage: StartupFailureStage.databaseAdmission,
@@ -453,7 +474,9 @@ Future<void> main(List<String> arguments) async {
             : null;
         if (restoreProgress != null) {
           await _showStartupWindow();
-          runApp(_StartupProgressApp.restore(progress: restoreProgress));
+          showStartupPage(
+            _StartupProgressApp.restore(progress: restoreProgress),
+          );
         }
         while (true) {
           try {
@@ -497,7 +520,7 @@ Future<void> main(List<String> arguments) async {
             final retry = report.blockedRestoreDirectory == null
                 ? null
                 : Completer<void>();
-            runApp(
+            showStartupPage(
               _RestoreFailureApp(
                 key: ObjectKey(report),
                 report: report,
@@ -517,7 +540,9 @@ Future<void> main(List<String> arguments) async {
                 stage: RestoreStartupStage.checkingBackup,
                 detail: null,
               );
-              runApp(_StartupProgressApp.restore(progress: restoreProgress));
+              showStartupPage(
+                _StartupProgressApp.restore(progress: restoreProgress),
+              );
             }
           }
         }
@@ -579,7 +604,7 @@ Future<void> main(List<String> arguments) async {
             );
             if (migrationDecision.needsMigration) {
               await _showStartupWindow();
-              runApp(
+              showStartupPage(
                 MigrationApp(
                   service: HiveToSqliteMigrationService(
                     migrationDecision,
@@ -650,7 +675,7 @@ Future<void> main(List<String> arguments) async {
               );
               if (recovery == _AdmissionRecovery.remigrate) {
                 await _showStartupWindow();
-                runApp(
+                showStartupPage(
                   MigrationApp(
                     service: HiveToSqliteMigrationService(
                       _legacyMigrationDecision(appDataDirectory),
@@ -663,7 +688,7 @@ Future<void> main(List<String> arguments) async {
               }
             }
             await _showStartupWindow();
-            runApp(
+            showStartupPage(
               _RestoreFailureApp(
                 report: StartupFailureReport.capture(
                   stage: StartupFailureStage.databaseAdmission,
@@ -711,27 +736,34 @@ Future<void> main(List<String> arguments) async {
         // Enable edge-to-edge to allow content under system bars (Android)
         SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
         // Start app (Flutter log capture is toggleable and off by default)
-        runApp(
-          MyApp(
-            databaseLease: processDatabaseLease,
-            mediaRunner: mediaRunner,
-            chatService: chatService,
-            businessPreferences: businessPreferences,
-            appDataDirectory: appDataDirectory,
-            restoreOutcome: restoreOutcome?.state,
-          ),
+        final home = MyApp(
+          databaseLease: processDatabaseLease,
+          mediaRunner: mediaRunner,
+          chatService: chatService,
+          businessPreferences: businessPreferences,
+          appDataDirectory: appDataDirectory,
+          restoreOutcome: restoreOutcome?.state,
         );
+        final launcher = launchHome;
+        if (launcher != null) {
+          // Paint the real app underneath the still-opaque launch layer.
+          launcher.value = home;
+        } else {
+          runApp(home);
+        }
       } catch (error, stackTrace) {
-        if (!DesktopStartupService.isDesktop) {
+        if (!DesktopStartupService.isDesktop && !Platform.isAndroid) {
           Error.throwWithStackTrace(error, stackTrace);
         }
-        stderr.writeln('[DesktopStartup] $error\n$stackTrace');
+        stderr.writeln('[AppStartup] $error\n$stackTrace');
         await _showStartupWindow();
-        runApp(
+        showStartupPage(
           _RestoreFailureApp(
             report: StartupFailureReport.capture(
               stage: StartupFailureStage.databaseAdmission,
-              step: 'desktop_initialization',
+              step: Platform.isAndroid
+                  ? 'android_initialization'
+                  : 'desktop_initialization',
               error: error,
               stackTrace: stackTrace,
             ),
@@ -798,6 +830,9 @@ HiveToSqliteMigrationDecision _legacyMigrationDecision(
 }
 
 class _DatabaseUpgradePresentation {
+  _DatabaseUpgradePresentation(this.showPage);
+
+  final void Function(Widget) showPage;
   ValueNotifier<DatabaseUpgradeStage>? _progress;
 
   void show(DatabaseUpgradeStage stage) {
@@ -808,7 +843,7 @@ class _DatabaseUpgradePresentation {
     }
     final notifier = ValueNotifier(stage);
     _progress = notifier;
-    runApp(_StartupProgressApp.databaseUpgrade(progress: notifier));
+    showPage(_StartupProgressApp.databaseUpgrade(progress: notifier));
     unawaited(_showStartupWindow(respectHiddenLaunch: true));
   }
 
@@ -1343,6 +1378,14 @@ class MyApp extends StatelessWidget {
                   (await environment.loadExecutionConfig()).variables,
             );
           },
+        ),
+        Provider<MemoryEmbeddingIndexOwner>(
+          lazy: false,
+          create: (ctx) => MemoryEmbeddingIndexOwner(
+            databaseLease.chatRepository.database,
+            ctx.read<SettingsProvider>(),
+          ),
+          dispose: (_, owner) => owner.dispose(),
         ),
         Provider<MemoryPipelineService>(
           create: (ctx) {

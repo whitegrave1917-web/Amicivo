@@ -261,131 +261,162 @@ void main() {
   }
 
   for (final protocol in ['chat', 'responses', 'gemini', 'claude', 'vertex']) {
-    test(
-      'attachments belong to the real user before tail lore: $protocol',
-      () async {
-        const image =
-            'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jFioAAAAASUVORK5CYII=';
-        final bodies = <Map<String, dynamic>>[];
-        final client = MockClient((request) async {
-          bodies.add(jsonDecode(request.body));
-          return switch (protocol) {
-            'chat' => _chatReply(bodies.length == 1, false),
-            'responses' => _responsesReply(false, false),
-            'gemini' => http.Response(
-              jsonEncode({
-                'candidates': [
-                  {
-                    'content': {
-                      'parts': [
-                        {'text': 'Done'},
-                      ],
+    for (final includeMemory in [false, true]) {
+      test(
+        'attachments belong to the real user before tail lore: $protocol, independent memory=$includeMemory',
+        () async {
+          const image =
+              'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jFioAAAAASUVORK5CYII=';
+          final bodies = <Map<String, dynamic>>[];
+          final client = MockClient((request) async {
+            bodies.add(jsonDecode(request.body));
+            return switch (protocol) {
+              'chat' => _chatReply(bodies.length == 1, false),
+              'responses' => _responsesReply(false, false),
+              'gemini' => http.Response(
+                jsonEncode({
+                  'candidates': [
+                    {
+                      'content': {
+                        'parts': [
+                          {'text': 'Done'},
+                        ],
+                      },
+                      'finishReason': 'STOP',
                     },
-                    'finishReason': 'STOP',
-                  },
+                  ],
+                }),
+                200,
+              ),
+              _ => _claudeReply(
+                [
+                  {'type': 'text', 'text': 'Done'},
                 ],
-              }),
-              200,
-            ),
-            _ => _claudeReply(
-              [
-                {'type': 'text', 'text': 'Done'},
-              ],
-              false,
-              'end_turn',
-            ),
+                false,
+                'end_turn',
+              ),
+            };
+          });
+          addTearDown(client.close);
+          const memory = 'Synthetic memory: prefers short replies.';
+          final memoryRole = switch (protocol) {
+            'chat' || 'responses' => 'developer',
+            'claude' || 'vertex' => 'system',
+            _ => 'user',
           };
-        });
-        addTearDown(client.close);
-        final messages = <Map<String, dynamic>>[
-          {
-            'role': 'user',
-            'content': 'Real question',
-            imageContextOwnerKey: 'real-user-revision',
-            multimodalInternalMediaPathsKey: [image],
-          },
-          {'role': 'user', 'content': '<system>Lore</system>'},
-        ];
-        if (protocol == 'chat' || protocol == 'responses') {
-          await sendOpenAIStream(
-            client,
-            _openai(responses: protocol == 'responses'),
-            'gpt-4o',
-            messages,
-            userImagePaths: [image],
-            stream: false,
-            tools: _tools,
-            onToolCall: (_, _, {toolCallId}) async => 'result',
-          ).toList();
-        } else {
-          final config = ProviderConfig(
-            id: protocol,
-            name: protocol,
-            enabled: true,
-            apiKey: 'mock-only',
-            baseUrl: 'https://example.test',
-            vertexAI: protocol == 'vertex',
-            projectId: 'test',
-            location: 'global',
-            providerType: protocol == 'claude'
-                ? ProviderKind.claude
-                : ProviderKind.google,
-          );
-          if (protocol == 'claude') {
-            await sendClaudeStream(
+          final messages = <Map<String, dynamic>>[
+            if (includeMemory) ...[
+              {'role': 'user', 'content': 'Earlier question'},
+              {'role': 'assistant', 'content': 'Earlier answer'},
+              {'role': memoryRole, 'content': memory},
+            ],
+            {
+              'role': 'user',
+              'content': 'Real question',
+              imageContextOwnerKey: 'real-user-revision',
+              multimodalInternalMediaPathsKey: [image],
+            },
+            {'role': 'user', 'content': '<system>Lore</system>'},
+          ];
+          if (protocol == 'chat' || protocol == 'responses') {
+            await sendOpenAIStream(
               client,
-              config,
-              'claude-sonnet-4-6',
+              _openai(responses: protocol == 'responses'),
+              'gpt-4o',
               messages,
               userImagePaths: [image],
               stream: false,
-            ).toList();
-          } else if (protocol == 'vertex') {
-            await sendGoogleVertexClaudeStream(
-              client: client,
-              config: config,
-              modelId: 'claude-sonnet-4-6',
-              messages: messages,
-              userImagePaths: [image],
-              stream: false,
+              tools: _tools,
+              onToolCall: (_, _, {toolCallId}) async => 'result',
             ).toList();
           } else {
-            await sendGoogleGeminiStream(
-              client,
-              config,
-              'gemini-3.8-flash',
-              messages,
-              userImagePaths: [image],
-              stream: false,
-            ).toList();
+            final config = ProviderConfig(
+              id: protocol,
+              name: protocol,
+              enabled: true,
+              apiKey: 'mock-only',
+              baseUrl: 'https://example.test',
+              vertexAI: protocol == 'vertex',
+              projectId: 'test',
+              location: 'global',
+              providerType: protocol == 'claude'
+                  ? ProviderKind.claude
+                  : ProviderKind.google,
+            );
+            if (protocol == 'claude') {
+              await sendClaudeStream(
+                client,
+                config,
+                'claude-sonnet-4-6',
+                messages,
+                userImagePaths: [image],
+                stream: false,
+              ).toList();
+            } else if (protocol == 'vertex') {
+              await sendGoogleVertexClaudeStream(
+                client: client,
+                config: config,
+                modelId: 'claude-sonnet-4-6',
+                messages: messages,
+                userImagePaths: [image],
+                stream: false,
+              ).toList();
+            } else {
+              await sendGoogleGeminiStream(
+                client,
+                config,
+                'gemini-3.8-flash',
+                messages,
+                userImagePaths: [image],
+                stream: false,
+              ).toList();
+            }
           }
-        }
-        for (final body in bodies) {
-          final wire =
-              (body['messages'] ?? body['input'] ?? body['contents']) as List;
-          final counts = [
-            for (final message in wire.take(2))
-              ((message['parts'] ??
-                          (message['content'] is List
-                              ? message['content']
-                              : const []))
-                      as List)
-                  .where(
-                    (part) =>
-                        [
-                          'image_url',
-                          'input_image',
-                          'image',
-                        ].contains(part['type']) ||
-                        part['inlineData'] != null,
-                  )
-                  .length,
-          ];
-          expect(counts, [1, 0]);
-          expect(jsonEncode(body), isNot(contains('_kelivo_')));
-        }
-      },
-    );
+          for (final body in bodies) {
+            final wire =
+                (body['messages'] ?? body['input'] ?? body['contents']) as List;
+            final inlineMemory = includeMemory && memoryRole != 'system';
+            final userIndex = includeMemory ? (inlineMemory ? 3 : 2) : 0;
+            if (includeMemory) {
+              expect(jsonEncode(wire[0]), contains('Earlier question'));
+              expect(jsonEncode(wire[1]), contains('Earlier answer'));
+              if (inlineMemory) {
+                expect(wire[2]['role'], memoryRole);
+                expect(jsonEncode(wire[2]), contains(memory));
+              } else {
+                expect(body['system'], memory);
+              }
+              expect(jsonEncode(wire[userIndex]), isNot(contains(memory)));
+            }
+            final counts = [
+              for (final message in wire.skip(userIndex).take(2))
+                ((message['parts'] ??
+                            (message['content'] is List
+                                ? message['content']
+                                : const []))
+                        as List)
+                    .where(
+                      (part) =>
+                          [
+                            'image_url',
+                            'input_image',
+                            'image',
+                          ].contains(part['type']) ||
+                          part['inlineData'] != null,
+                    )
+                    .length,
+            ];
+            expect(jsonEncode(wire[userIndex]), contains('Real question'));
+            expect(
+              jsonEncode(wire[userIndex + 1]),
+              contains('<system>Lore</system>'),
+            );
+            expect(counts, [1, 0]);
+            expect(jsonEncode(body), isNot(contains('_kelivo_')));
+          }
+        },
+      );
+    }
   }
 
   for (final responses in [false, true]) {
