@@ -1,5 +1,7 @@
 # Amicivo 🐾
 
+[![Download APK · Android ARM64](https://img.shields.io/badge/Download%20APK-Android%20ARM64-28664A?style=for-the-badge&logo=android&logoColor=white)](https://github.com/whitegrave1917-web/Amicivo/releases/download/v6.0.0-24/Amicivo-6.0.0-24-arm64-debug.apk) [Build 24 · Debug pre-release](https://github.com/whitegrave1917-web/Amicivo/releases/tag/v6.0.0-24)
+
 [简体中文](README_ZH_CN.md) · Personal fork of [Cuplivo 6.0](https://github.com/cuplivo/cuplivo/tree/da61772e4f279a47279645e6578bc222c3c31524)
 
 - **Memory** — Configure the recall router separately, search memories and past chats, and inspect recall results beside each reply.

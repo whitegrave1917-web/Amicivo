@@ -1,5 +1,7 @@
 # Amicivo 🐾
 
+[![下载 APK · Android ARM64](https://img.shields.io/badge/%E4%B8%8B%E8%BD%BD%20APK-Android%20ARM64-28664A?style=for-the-badge&logo=android&logoColor=white)](https://github.com/whitegrave1917-web/Amicivo/releases/download/v6.0.0-24/Amicivo-6.0.0-24-arm64-debug.apk) [第 24 版 · Debug 预发布说明](https://github.com/whitegrave1917-web/Amicivo/releases/tag/v6.0.0-24)
+
 [English](README.md) · 基于 [Cuplivo 6.0](https://github.com/cuplivo/cuplivo/tree/da61772e4f279a47279645e6578bc222c3c31524) 的个人分支
 
 - **记忆召回** — 可单独配置判断是否需要召回的模型，检索长期记忆和历史对话，在回复旁查看召回详情。
