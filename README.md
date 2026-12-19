@@ -5,6 +5,12 @@
 - **Memory** — Configure the recall router separately, search memories and past chats, and inspect recall results beside each reply.
 - **Android companion** — Open a vision chat and choose **+ → Borzoi**. Tap to rate a screenshot, double-tap to pet the dog, or hold to ask a question, explain the screen or translate it. Screenshots go to the selected model and stay in the chat.
 
+## Amicivo contributors
+
+- **Antonia** — Project design, product decisions and testing
+- **Codex** — Software architecture, implementation and debugging
+- **Dot** — Pixel art and animation
+
 The original Cuplivo documentation follows. Its download links point to upstream builds. This source tree uses the upstream Android application ID by default. Use a distinct ID to install alongside Cuplivo.
 
 ---
