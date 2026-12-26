@@ -304,7 +304,15 @@ final class BusinessKeyRegistry {
       KeyPolicy.synced,
       PolicyReason.newDeviceConfiguration,
     ),
+    'memory_digest_prompts_en_v1': KeyRule(
+      KeyPolicy.synced,
+      PolicyReason.newDeviceConfiguration,
+    ),
     'memory_router_prompt_en_v1': KeyRule(
+      KeyPolicy.synced,
+      PolicyReason.newDeviceConfiguration,
+    ),
+    'memory_digest_prompts_zh_v1': KeyRule(
       KeyPolicy.synced,
       PolicyReason.newDeviceConfiguration,
     ),
@@ -356,9 +364,17 @@ final class BusinessKeyRegistry {
       KeyPolicy.deviceLocal,
       PolicyReason.deviceViewState,
     ),
+    'memory_quick_threshold_v1': KeyRule(
+      KeyPolicy.deviceLocal,
+      PolicyReason.deviceViewState,
+    ),
     'memory_recall_detailed_v1': KeyRule(
       KeyPolicy.deviceLocal,
       PolicyReason.deviceViewState,
+    ),
+    'memory_recall_mode_v1': KeyRule(
+      KeyPolicy.synced,
+      PolicyReason.newDeviceConfiguration,
     ),
     'memory_router_model_v1': KeyRule(
       KeyPolicy.synced,

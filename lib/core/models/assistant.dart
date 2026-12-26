@@ -229,6 +229,7 @@ class Assistant {
   final MemoryWriteScope memoryWriteScope;
   final bool allowPastConversationRecall;
   final bool generateConversationSummary;
+  final int recentSummaryLimit;
   final int
   recentChatsSummaryMessageCount; // refresh summary after N new messages
   final bool appendCurrentTimeToUserMessage;
@@ -312,6 +313,7 @@ class Assistant {
     this.memoryWriteScope = MemoryWriteScope.alwaysGlobal,
     this.allowPastConversationRecall = false,
     this.generateConversationSummary = false,
+    this.recentSummaryLimit = 5,
     this.recentChatsSummaryMessageCount = defaultRecentChatsSummaryMessageCount,
     this.appendCurrentTimeToUserMessage = false,
     this.useIso8601TimeFormat = false,
@@ -414,6 +416,7 @@ class Assistant {
     MemoryWriteScope? memoryWriteScope,
     bool? allowPastConversationRecall,
     bool? generateConversationSummary,
+    int? recentSummaryLimit,
     int? recentChatsSummaryMessageCount,
     bool? appendCurrentTimeToUserMessage,
     bool? useIso8601TimeFormat,
@@ -534,6 +537,7 @@ class Assistant {
       memoryWriteScope: memoryWriteScope ?? this.memoryWriteScope,
       allowPastConversationRecall:
           allowPastConversationRecall ?? this.allowPastConversationRecall,
+      recentSummaryLimit: recentSummaryLimit ?? this.recentSummaryLimit,
       generateConversationSummary:
           generateConversationSummary ?? this.generateConversationSummary,
       recentChatsSummaryMessageCount:
@@ -619,6 +623,7 @@ class Assistant {
     'memorySmartAddMode': memorySmartAddModeToString(memorySmartAddMode),
     'memoryWriteScope': memoryWriteScopeToString(memoryWriteScope),
     'allowPastConversationRecall': allowPastConversationRecall,
+    'recentSummaryLimit': recentSummaryLimit,
     'generateConversationSummary': generateConversationSummary,
     'recentChatsSummaryMessageCount': recentChatsSummaryMessageCount,
     'appendCurrentTimeToUserMessage': appendCurrentTimeToUserMessage,
@@ -816,6 +821,10 @@ class Assistant {
         false,
     generateConversationSummary:
         json['generateConversationSummary'] as bool? ?? false,
+    recentSummaryLimit: switch (json['recentSummaryLimit']) {
+      int value => value.clamp(0, 10),
+      _ => 5,
+    },
     recentChatsSummaryMessageCount: (() {
       final raw = (json['recentChatsSummaryMessageCount'] as num?)?.toInt();
       if (raw == null || raw < 1) {

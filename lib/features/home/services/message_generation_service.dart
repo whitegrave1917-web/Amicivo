@@ -40,9 +40,11 @@ import '../../../core/services/logging/context_logger.dart';
 import '../../../core/services/logging/context_log_models.dart';
 import '../../../core/services/memory/memory_embedding_index_owner.dart';
 import '../../../core/services/memory/memory_retriever.dart';
+import '../../../core/services/memory/memory_retriever_config.dart';
 import '../../../core/services/memory/memory_router.dart';
 import '../../../core/services/memory/memory_router_model.dart';
 import 'chat_memory_recall.dart';
+import 'recent_chat_summaries.dart';
 import 'memory_recall_logs.dart';
 import '../../../core/services/memory/memory_block_builder.dart';
 import '../../../core/services/skills/skills_service.dart';
@@ -57,6 +59,7 @@ import '../../../core/models/assistant_regex.dart';
 import '../controllers/stream_controller.dart' as stream_ctrl;
 import '../controllers/generation_controller.dart';
 import 'ask_user_interaction_service.dart';
+import 'input_cost_plan.dart';
 import 'context_assembly.dart';
 import 'context_usage_service.dart';
 import 'message_builder_service.dart';
@@ -132,6 +135,7 @@ class PreparedGeneration {
   final ToolCallHandler? onToolCall;
   final bool hasBuiltInSearch;
   final List<String> lastUserImagePaths;
+  final InputCostPlan? costPlan;
   final Object? contextUsageConfiguration;
   final int? contextUsageRevision;
   final RequestImageContext? imageContext;
@@ -143,6 +147,7 @@ class PreparedGeneration {
     this.onToolCall,
     required this.hasBuiltInSearch,
     required this.lastUserImagePaths,
+    this.costPlan,
     this.contextUsageConfiguration,
     this.contextUsageRevision,
     this.imageContext,
@@ -649,6 +654,16 @@ class MessageGenerationService {
       );
     }
     final imagePreview = await imageContext?.preview();
+    final replay = await RecallReplay.load(
+      db: chatService.chatRepositoryOrNull,
+      conversation: conversation,
+      assistant: assistant,
+      mode: settings.legacyMemoryMode
+          ? MemoryRecallMode.off
+          : settings.memoryRecallMode,
+      messages: requestMessages,
+      api: packed.apiMessages,
+    );
     if (shouldSeparateOpenAIMemory(packed.cfg, modelId)) {
       messageBuilderService.separateResponsesMemory(packed.apiMessages);
     } else if (_usesUserMemoryBlocks(packed.cfg)) {
@@ -657,7 +672,30 @@ class MessageGenerationService {
         contentBlocks: true,
       );
     }
-    if (memoryRecall != null) {
+    RecentChatSummaries.attach(
+      packed.apiMessages,
+      await RecentChatSummaries.resolve(
+        chatService,
+        conversation,
+        assistant,
+        legacy: settings.legacyMemoryMode,
+        persist: false,
+        chinese: settings.resolvedMemoryPromptLang.name == 'zh',
+      ),
+      separateMessage: shouldSeparateOpenAIMemory(packed.cfg, modelId),
+      contentBlock: _usesUserMemoryBlocks(packed.cfg),
+    );
+    replay.attach(
+      packed.apiMessages,
+      separateMessage: shouldSeparateOpenAIMemory(packed.cfg, modelId),
+      contentBlock: _usesUserMemoryBlocks(packed.cfg),
+    );
+    if (memoryRecall != null &&
+        !replay.hasSnapshot(memoryRecall.userId) &&
+        settings.memoryRecallMode != MemoryRecallMode.off &&
+        !settings.legacyMemoryMode &&
+        assistant != null &&
+        (assistant.enableMemory || assistant.allowPastConversationRecall)) {
       applyChatMemoryRecall(
         packed.apiMessages,
         userId: memoryRecall.userId,
@@ -773,6 +811,7 @@ class MessageGenerationService {
     required List<ChatMessage> messages,
     required List<Map<String, dynamic>> apiMessages,
     required String? userId,
+    required RecallReplay replay,
     void Function(ChatRecallDetails)? onDetails,
   }) async {
     if (userId == null ||
@@ -782,15 +821,18 @@ class MessageGenerationService {
       return '';
     }
     final repository = chatService.chatRepositoryOrNull;
+    final mode = settings.memoryRecallMode;
+    if (repository == null || mode == MemoryRecallMode.off) return '';
+    final fast = mode == MemoryRecallMode.fast;
     final selection = settings.memoryRouterSelection;
     final providerKey = selection?.provider;
     final modelId = selection?.model;
     final config = settings.providerConfigs[providerKey];
-    if (repository == null ||
-        modelId == null ||
-        config == null ||
-        !config.enabled ||
-        !config.enabledModels.contains(modelId)) {
+    if (!fast &&
+        (modelId == null ||
+            config == null ||
+            !config.enabled ||
+            !config.enabledModels.contains(modelId))) {
       return '';
     }
     MemoryEmbeddingIndexOwner? indexOwner;
@@ -800,15 +842,23 @@ class MessageGenerationService {
       // Headless callers can still use keyword recall.
     }
     return recallChatMemory(
-      router: MemoryRouter(
-        instructions: settings.resolvedMemoryPromptLang.name == 'zh'
-            ? settings.memoryRouterPromptZh
-            : settings.memoryRouterPromptEn,
-        model: memoryRouterModel(config: config, modelId: modelId),
-        timeout: Duration(seconds: settings.memoryRouterTimeoutSeconds),
+      replay: replay,
+      fast: fast,
+      router: fast
+          ? const MemoryRouter()
+          : MemoryRouter(
+              instructions: settings.resolvedMemoryPromptLang.name == 'zh'
+                  ? settings.memoryRouterPromptZh
+                  : settings.memoryRouterPromptEn,
+              model: memoryRouterModel(config: config!, modelId: modelId!),
+              timeout: Duration(seconds: settings.memoryRouterTimeoutSeconds),
+            ),
+      retriever: () => MemoryRetriever(
+        repository,
+        vectorIndex: indexOwner?.index,
+        config: MemoryRetrieverConfig(quickThreshold: settings.quickThreshold),
+        indexStatus: indexOwner?.status.value.name,
       ),
-      retriever: () =>
-          MemoryRetriever(repository, vectorIndex: indexOwner?.index),
       assistant: assistant,
       conversationId: conversation.id,
       messages: messages,
@@ -817,6 +867,27 @@ class MessageGenerationService {
       onDetails: onDetails,
       chinese: settings.resolvedMemoryPromptLang.name == 'zh',
     );
+  }
+
+  @visibleForTesting
+  static Duration? openingCacheLifetime(ProviderConfig cfg, String modelId) {
+    if (cfg.claudePromptCachingEnabled != true) return null;
+    final kind = ProviderConfig.classify(
+      cfg.id,
+      explicitType: cfg.providerType,
+    );
+    if (kind != ProviderKind.claude &&
+        !(kind == ProviderKind.openai &&
+            BuiltInToolsHelper.isOpenRouterProvider(cfg) &&
+            ModelSpecResolver.instance.spec(cfg, modelId).promptCacheControl)) {
+      return null;
+    }
+    return ProviderConfig.resolveClaudePromptCachingTtl(
+              cfg.claudePromptCachingTtl,
+            ) ==
+            ProviderConfig.claudePromptCachingTtl1h
+        ? const Duration(hours: 1)
+        : const Duration(minutes: 5);
   }
 
   /// Prepare API messages with all injections applied.
@@ -838,12 +909,44 @@ class MessageGenerationService {
     String? recallUserMessageId,
     String? generationRunId,
     String? requiredAttachmentMessageId,
+    bool newUserTurn = false,
   }) async {
+    final instructions = contextProvider.read<InstructionInjectionProvider?>();
+    final worldBooks = contextProvider.read<WorldBookProvider?>();
+    var lifetime = newUserTurn && generationRunId != null
+        ? openingCacheLifetime(
+            settings.getProviderConfig(providerKey).forModelProtocol(modelId),
+            modelId,
+          )
+        : null;
+    // A recent assistant message already rules out a long pause. Only
+    // consult persisted run completion times when expiry is plausible.
+    if (lifetime != null) {
+      final cutoff = DateTime.now().subtract(lifetime);
+      if (messages.reversed.any(
+        (m) =>
+            m.role == 'assistant' &&
+            m.id != processingMessageId &&
+            m.timestamp.isAfter(cutoff),
+      )) {
+        lifetime = null;
+      }
+    }
+    final openingSummaries = messages.any((m) => m.role == 'user')
+        ? await RecentChatSummaries.resolve(
+            chatService,
+            currentConversation,
+            assistant,
+            legacy: settings.legacyMemoryMode,
+            persist: processingMessageId != null,
+            refreshRunId: newUserTurn ? generationRunId : null,
+            cacheLifetime: lifetime,
+            chinese: settings.resolvedMemoryPromptLang.name == 'zh',
+          )
+        : '';
     var requestRevision = currentConversation == null
         ? null
         : chatService.contextRevision(currentConversation.id);
-    final instructions = contextProvider.read<InstructionInjectionProvider?>();
-    final worldBooks = contextProvider.read<WorldBookProvider?>();
     await instructions?.initialize();
     await worldBooks?.initialize();
     final configuration = contextUsageConfiguration(
@@ -999,6 +1102,16 @@ class MessageGenerationService {
       await messageBuilderService.inlineLocalImages(apiMessages);
     }
 
+    final replay = await RecallReplay.load(
+      db: chatService.chatRepositoryOrNull,
+      conversation: currentConversation,
+      assistant: assistant,
+      mode: settings.legacyMemoryMode
+          ? MemoryRecallMode.off
+          : settings.memoryRecallMode,
+      messages: requestMessages,
+      api: apiMessages,
+    );
     ChatRecallDetails? recallDetails;
     final recall = await _recallForNewUserMessage(
       settings: settings,
@@ -1006,14 +1119,18 @@ class MessageGenerationService {
       conversation: currentConversation,
       messages: requestMessages,
       apiMessages: apiMessages,
-      userId: recallUserMessageId,
+      replay: replay,
+      userId:
+          recallUserMessageId != null && replay.hasSnapshot(recallUserMessageId)
+          ? null
+          : recallUserMessageId,
       onDetails: (details) => recallDetails = details,
     );
 
     if (ContextLogger.enabled) {
       final providerName = cfg.name.trim();
       ContextLogger.logPrepared(
-        apiMessages: apiMessages,
+        apiMessages: RecentChatSummaries.forLog(apiMessages, openingSummaries),
         conversationId: currentConversation?.id ?? '',
         assistantName: assistant?.name ?? '',
         provider: providerName.isNotEmpty ? providerName : providerKey,
@@ -1028,6 +1145,17 @@ class MessageGenerationService {
         contentBlocks: true,
       );
     }
+    RecentChatSummaries.attach(
+      apiMessages,
+      openingSummaries,
+      separateMessage: shouldSeparateOpenAIMemory(cfg, modelId),
+      contentBlock: _usesUserMemoryBlocks(cfg),
+    );
+    replay.attach(
+      apiMessages,
+      separateMessage: shouldSeparateOpenAIMemory(cfg, modelId),
+      contentBlock: _usesUserMemoryBlocks(cfg),
+    );
     final recallApplied = applyChatMemoryRecall(
       apiMessages,
       userId: recallUserMessageId,
@@ -1035,6 +1163,24 @@ class MessageGenerationService {
       separateMessage: shouldSeparateOpenAIMemory(cfg, modelId),
       contentBlock: _usesUserMemoryBlocks(cfg),
     );
+    if (recallApplied &&
+        currentConversation != null &&
+        assistant != null &&
+        processingMessageId != null &&
+        !chatService.isTemporaryConversation(currentConversation.id)) {
+      final user = requestMessages
+          .where((m) => m.id == recallUserMessageId)
+          .firstOrNull;
+      if (user != null) {
+        await replay.save(
+          chatService.chatRepositoryOrNull,
+          currentConversation,
+          assistant,
+          user,
+          settings.resolvedMemoryPromptLang.name == 'zh',
+        );
+      }
+    }
     if (recallDetails case final details?) {
       if (currentConversation != null && processingMessageId != null) {
         final trace = (
@@ -1055,6 +1201,20 @@ class MessageGenerationService {
         );
       }
     }
+    final costPlan = InputCostPlan(
+      apiMessages,
+      {
+        for (final tool in toolDefs)
+          if (tool['function'] case {'name': final String name})
+            if (mcpRouteSnapshot?.containsExposedName(name) ?? false) name,
+      },
+      omitImages
+          ? const []
+          : imageRefsFromApiMessages(
+              apiMessages,
+              sourceMessages: requestMessages,
+            ),
+    );
     messageBuilderService.stripInternalRevisionIds(apiMessages);
 
     final onToolCall = toolDefs.isNotEmpty
@@ -1081,6 +1241,7 @@ class MessageGenerationService {
       onToolCall: onToolCall,
       hasBuiltInSearch: hasBuiltInSearch,
       lastUserImagePaths: lastUserImagePaths,
+      costPlan: costPlan,
       contextUsageConfiguration: omitImages ? null : requestConfiguration,
       contextUsageRevision: requestRevision,
       imageContext: imageContext,
@@ -1414,6 +1575,7 @@ class MessageGenerationService {
         ?..targetMessageId = assistantMessage.id,
       apiMessages: prepared.apiMessages,
       memoryRecall: prepared.memoryRecall,
+      costPlan: prepared.costPlan,
       contextUsageConfiguration: prepared.contextUsageConfiguration,
       contextUsageRevision: prepared.contextUsageRevision,
       userImagePaths:

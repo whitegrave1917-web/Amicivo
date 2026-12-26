@@ -3834,6 +3834,7 @@
   "oauthCopyCode": "Kodu kopyala",
   "oauthCodeHint": "Bu kodu yetkilendirme sayfasına girin",
   "oauthDeviceHint": "Önce ChatGPT güvenlik ayarlarınızda veya çalışma alanı izinlerinizde cihaz koduyla girişi etkinleştirin.",
+  "oauthBrowserClosed": "Yetkilendirme tamamlanmadan tarayıcı kapandı. Cihaz koduyla giriş yapabilirsiniz.",
   "oauthDeviceLogin": "Cihaz kodu kullan",
   "oauthDetails": "Hesap ayrıntılarını görüntüle",
   "oauthConnectAnother": "Başka bir hesap bağla",

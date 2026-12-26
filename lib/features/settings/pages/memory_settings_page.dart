@@ -9,7 +9,9 @@ import '../../../core/services/memory/memory_embedding_index_owner.dart';
 import '../../../core/services/model_spec/model_spec_resolver.dart';
 import '../../../core/providers/settings_provider.dart';
 import '../../../core/services/api/embedding/embedding_api_service.dart';
+import '../../../core/services/memory/digest_prompts.dart';
 import '../../../core/services/memory/memory_prompts.dart';
+import '../../../core/services/memory/memory_retriever_config.dart';
 import '../../../desktop/setting/memory_dialogs.dart';
 import '../../../icons/lucide_adapter.dart';
 import '../../../l10n/app_localizations.dart';
@@ -26,6 +28,7 @@ import 'memory_about_page.dart';
 import 'memory_entries_page.dart';
 import 'memory_trace_page.dart';
 import 'memory_recall_logs_page.dart';
+import 'memory_digest_page.dart';
 import 'memory_recall_dashboard_page.dart';
 import 'user_profile_page.dart';
 
@@ -121,6 +124,11 @@ class MemorySettingsContent extends StatelessWidget {
             subtitle: l10n.memoryPromptEditRulesSubtitle,
             onTap: () => _openPromptEditor(context, _legacyPromptEntry(l10n)),
           ),
+          _NavRow(
+            title: _summaryEntry(l10n).title,
+            subtitle: _summaryEntry(l10n).subtitle,
+            onTap: () => _openPromptEditor(context, _summaryEntry(l10n)),
+          ),
         ],
       ),
       const SizedBox(height: 18),
@@ -155,44 +163,98 @@ class MemorySettingsContent extends StatelessWidget {
       ],
     );
 
+    final zh = Localizations.localeOf(context).languageCode == 'zh';
+    final mode = settings.memoryRecallMode;
+    final modeLabels = {
+      MemoryRecallMode.off: zh ? '关闭' : 'Off',
+      MemoryRecallMode.fast: zh ? '快速召回' : 'Quick recall',
+      MemoryRecallMode.smart: zh ? '智能召回' : 'Smart recall',
+    };
     final newChildren = <Widget>[
       _SettingsSection(
-        title: l10n.memoryRouterModelTitle,
+        title: l10n.memoryRecallCard,
         children: [
-          _NavRow(
-            title: l10n.memoryRouterModelDescription,
-            subtitle: switch (settings.memoryRouterSelection) {
-              final selection? =>
-                '${settings.getProviderConfig(selection.provider).name} / ${selection.model}',
-              null => l10n.memorySettingsModelUnset,
-            },
-            onTap: () async {
-              final current = settings.memoryRouterSelection;
-              final selected = await showModelSelector(
-                context,
-                initialProviderKey: current?.provider,
-                initialModelId: current?.model,
-                allowInherit: current != null,
-                inheritLabel: l10n.memoryRouterModelDisable,
-              );
-              if (!context.mounted || selected == null) return;
-              await settings.setMemoryRouterSelection(
-                selected.isInherit
-                    ? null
-                    : (provider: selected.providerKey, model: selected.modelId),
-              );
-            },
-          ),
-          _NavRow(
-            title: l10n.memoryRouterTimeoutTitle,
-            subtitle: l10n.browserOperationTimeoutSeconds(
-              settings.memoryRouterTimeoutSeconds,
+          ListTile(
+            title: DropdownButtonHideUnderline(
+              child: DropdownButton<MemoryRecallMode>(
+                value: mode,
+                isExpanded: true,
+                items: [
+                  for (final entry in modeLabels.entries)
+                    DropdownMenuItem(
+                      value: entry.key,
+                      child: Text(entry.value),
+                    ),
+                ],
+                onChanged: (value) {
+                  if (value != null) settings.setMemoryRecallMode(value);
+                },
+              ),
             ),
-            onTap: () => _pickMemoryRouterTimeout(context),
+            subtitle: Text(switch (mode) {
+              MemoryRecallMode.off =>
+                zh
+                    ? '不自动检索，固定资料和核心记忆照常使用。'
+                    : 'Keep fixed context without automatic retrieval.',
+              MemoryRecallMode.fast =>
+                zh
+                    ? '只查长期记忆。长消息提取关键问句或首尾片段，短消息可附带上轮话题。索引关闭或不可用时改用本地关键词。'
+                    : 'Long-term memory only. Long inputs use the main question or both ends. Short inputs may include the previous topic. Local keywords are used if the index is off or unavailable.',
+              MemoryRecallMode.smart =>
+                zh
+                    ? '请配置下方路由模型，按需检索长期记忆和获准访问的历史对话。'
+                    : 'Choose a router below to search memory and permitted chat history as needed.',
+            }),
           ),
+          if (mode == MemoryRecallMode.fast)
+            _QuickThreshold(
+              value: settings.quickThreshold,
+              onSave: settings.setQuickThreshold,
+            ),
         ],
       ),
       const SizedBox(height: 18),
+      if (mode == MemoryRecallMode.smart) ...[
+        _SettingsSection(
+          title: l10n.memoryRouterModelTitle,
+          children: [
+            _NavRow(
+              title: l10n.memoryRouterModelDescription,
+              subtitle: switch (settings.memoryRouterSelection) {
+                final selection? =>
+                  '${settings.getProviderConfig(selection.provider).name} / ${selection.model}',
+                null => l10n.memorySettingsModelUnset,
+              },
+              onTap: () async {
+                final current = settings.memoryRouterSelection;
+                final selected = await showModelSelector(
+                  context,
+                  initialProviderKey: current?.provider,
+                  initialModelId: current?.model,
+                  allowInherit: false,
+                );
+                if (!context.mounted || selected == null) return;
+                await settings.setMemoryRouterSelection(
+                  selected.isInherit
+                      ? null
+                      : (
+                          provider: selected.providerKey,
+                          model: selected.modelId,
+                        ),
+                );
+              },
+            ),
+            _NavRow(
+              title: l10n.memoryRouterTimeoutTitle,
+              subtitle: l10n.browserOperationTimeoutSeconds(
+                settings.memoryRouterTimeoutSeconds,
+              ),
+              onTap: () => _pickMemoryRouterTimeout(context),
+            ),
+          ],
+        ),
+        const SizedBox(height: 18),
+      ],
       if (!modelSet) ...[
         MemoryInfoBanner(body: l10n.memorySettingsModelTip),
         const SizedBox(height: 12),
@@ -276,6 +338,14 @@ class MemorySettingsContent extends StatelessWidget {
             title: l10n.memorySettingsLegacyTitle,
             subtitle: l10n.memorySettingsLegacySubtitle,
             onTap: () => _openLegacyMemory(context),
+          ),
+          _NavRow(
+            title: Localizations.localeOf(context).languageCode == 'zh'
+                ? '重点记忆摘要'
+                : 'Continuity notes',
+            onTap: () => Navigator.of(context).push(
+              MaterialPageRoute<void>(builder: (_) => const MemoryDigestPage()),
+            ),
           ),
           _NavRow(
             title: l10n.memoryRecallLogs,
@@ -556,8 +626,10 @@ class _PromptEntry {
     required this.title,
     required this.subtitle,
     required this.kind,
+    this.part,
   });
 
+  final DigestPart? part;
   final String title;
   final String subtitle;
   final _PromptKind kind;
@@ -572,6 +644,8 @@ enum _PromptKind {
   distill,
   migrate,
   legacyRules,
+  summary,
+  digest,
 }
 
 _PromptEntry _legacyPromptEntry(AppLocalizations l10n) => _PromptEntry(
@@ -579,6 +653,17 @@ _PromptEntry _legacyPromptEntry(AppLocalizations l10n) => _PromptEntry(
   subtitle: l10n.memoryPromptEditRulesSubtitle,
   kind: _PromptKind.legacyRules,
 );
+
+_PromptEntry _summaryEntry(AppLocalizations l10n) {
+  final zh = l10n.localeName.startsWith('zh');
+  return _PromptEntry(
+    title: zh ? '会话摘要' : 'Conversation summary',
+    subtitle: zh
+        ? '增量更新单个聊天的摘要，与默认模型设置共用'
+        : 'Update one chat’s summary. Shared with Default models.',
+    kind: _PromptKind.summary,
+  );
+}
 
 List<_PromptEntry> _promptEntries(AppLocalizations l10n) => [
   _PromptEntry(
@@ -611,12 +696,46 @@ List<_PromptEntry> _promptEntries(AppLocalizations l10n) => [
     subtitle: l10n.memoryPromptEditDistillSubtitle,
     kind: _PromptKind.distill,
   ),
+  _summaryEntry(l10n),
+  for (final part in DigestPart.values)
+    _digestEntry(l10n.localeName.startsWith('zh'), part),
   _PromptEntry(
     title: l10n.memoryPromptEditMigrateTitle,
     subtitle: l10n.memoryPromptEditMigrateSubtitle,
     kind: _PromptKind.migrate,
   ),
 ];
+
+_PromptEntry _digestEntry(bool zh, DigestPart part) {
+  final (title, subtitle) = switch (part) {
+    DigestPart.research => (
+      zh ? '重点摘要 · 查阅原文' : 'Digest · Research',
+      zh
+          ? '决定追查哪些线索、何时查阅旧聊天和记忆'
+          : 'Choose what to verify in past chats and memories',
+    ),
+    DigestPart.write => (
+      zh ? '重点摘要 · 起草' : 'Digest · Draft',
+      zh ? '从原文和旧摘要中选出下次聊天需要的内容' : 'Choose what to carry into the next chat',
+    ),
+    DigestPart.review => (
+      zh ? '重点摘要 · 复核' : 'Digest · Review',
+      zh ? '核对事实、遗漏和已改变的计划' : 'Check facts, omissions and changed plans',
+    ),
+    DigestPart.rules => (
+      zh ? '重点摘要 · 共同规则' : 'Digest · Shared rules',
+      zh
+          ? '起草和复核共用的取舍标准与写法'
+          : 'Set priorities and writing style for drafting and review',
+    ),
+  };
+  return _PromptEntry(
+    title: title,
+    subtitle: subtitle,
+    kind: _PromptKind.digest,
+    part: part,
+  );
+}
 
 Future<void> _openPromptEditor(BuildContext context, _PromptEntry entry) async {
   if (PlatformUtils.isDesktopTarget) {
@@ -695,6 +814,10 @@ class _MemoryPromptEditPageState extends State<_MemoryPromptEditPage> {
 
   String _load(SettingsProvider s) {
     switch (widget.entry.kind) {
+      case _PromptKind.summary:
+        return s.summaryPrompt;
+      case _PromptKind.digest:
+        return s.digestPrompts(_lang)[widget.entry.part!]!;
       case _PromptKind.rules:
         return _isZh ? s.memoryRulesPromptZh : s.memoryRulesPromptEn;
       case _PromptKind.router:
@@ -720,6 +843,12 @@ class _MemoryPromptEditPageState extends State<_MemoryPromptEditPage> {
     final s = context.read<SettingsProvider>();
     final text = _main.text;
     switch (widget.entry.kind) {
+      case _PromptKind.summary:
+        await s.setSummaryPrompt(text);
+        break;
+      case _PromptKind.digest:
+        await s.setDigestPrompt(_lang, widget.entry.part!, text);
+        break;
       case _PromptKind.rules:
         await (_isZh
             ? s.setMemoryRulesPromptZh(text)
@@ -770,6 +899,14 @@ class _MemoryPromptEditPageState extends State<_MemoryPromptEditPage> {
   Future<void> _reset() async {
     final s = context.read<SettingsProvider>();
     switch (widget.entry.kind) {
+      case _PromptKind.summary:
+        await s.resetSummaryPrompt();
+        _main.text = s.summaryPrompt;
+        break;
+      case _PromptKind.digest:
+        await s.setDigestPrompt(_lang, widget.entry.part!, '');
+        _main.text = _load(s);
+        break;
       case _PromptKind.rules:
         await (_isZh
             ? s.resetMemoryRulesPromptZh()
@@ -1333,6 +1470,151 @@ class _EmbeddingModelDialogState extends State<_EmbeddingModelDialog> {
           child: Text(l10n.assistantEditEmojiDialogSave),
         ),
       ],
+    );
+  }
+}
+
+class _QuickThreshold extends StatefulWidget {
+  const _QuickThreshold({required this.value, required this.onSave});
+  final double value;
+  final Future<void> Function(double) onSave;
+
+  @override
+  State<_QuickThreshold> createState() => _QuickThresholdState();
+}
+
+class _QuickThresholdState extends State<_QuickThreshold> {
+  static const _default = MemoryRetrieverConfig.defaultQuickThreshold;
+  late final _text = TextEditingController(
+    text: widget.value.toStringAsFixed(2),
+  );
+  final _focus = FocusNode();
+  double? _drag;
+  bool _invalid = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _focus.addListener(_focusChanged);
+  }
+
+  @override
+  void didUpdateWidget(_QuickThreshold oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.value != widget.value && !_focus.hasFocus && _drag == null) {
+      _text.text = widget.value.toStringAsFixed(2);
+    }
+  }
+
+  @override
+  void dispose() {
+    _focus.dispose();
+    _text.dispose();
+    super.dispose();
+  }
+
+  void _focusChanged() {
+    if (_focus.hasFocus) {
+      _text.selection = TextSelection(
+        baseOffset: 0,
+        extentOffset: _text.text.length,
+      );
+      return;
+    }
+    final raw = _text.text.trim().replaceAll(',', '.');
+    final value = double.tryParse(raw);
+    if (value == null || !value.isFinite || value < 0 || value > 1) {
+      _text.text = widget.value.toStringAsFixed(2);
+      setState(() => _invalid = true);
+      return;
+    }
+    _save(value);
+  }
+
+  void _save(double value) {
+    final rounded = (value * 100).round() / 100;
+    _text.text = rounded.toStringAsFixed(2);
+    setState(() {
+      _invalid = false;
+      _drag = null;
+    });
+    widget.onSave(rounded);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l = AppLocalizations.of(context)!;
+    final zh = l.localeName.startsWith('zh');
+    final label = zh ? '向量相似度门槛' : 'Vector similarity threshold';
+    final theme = Theme.of(context);
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Expanded(child: Text(label, style: theme.textTheme.titleMedium)),
+              const SizedBox(width: 8),
+              SizedBox(
+                width: 78,
+                child: TextField(
+                  key: const ValueKey('quick-threshold'),
+                  controller: _text,
+                  focusNode: _focus,
+                  textAlign: TextAlign.center,
+                  keyboardType: const TextInputType.numberWithOptions(
+                    decimal: true,
+                  ),
+                  textInputAction: TextInputAction.done,
+                  onTapOutside: (_) => _focus.unfocus(),
+                  decoration: const InputDecoration(
+                    isDense: true,
+                    border: OutlineInputBorder(),
+                    contentPadding: EdgeInsets.symmetric(
+                      horizontal: 6,
+                      vertical: 10,
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          Row(
+            children: [
+              Expanded(
+                child: Slider(
+                  key: const ValueKey('quick-threshold-slider'),
+                  value: _drag ?? widget.value,
+                  divisions: 100,
+                  onChanged: (value) {
+                    setState(() => _drag = value);
+                    _text.text = value.toStringAsFixed(2);
+                  },
+                  onChangeEnd: _save,
+                ),
+              ),
+              IconButton(
+                tooltip: l.hotkeysResetDefault,
+                icon: const Icon(Lucide.RotateCcw, size: 18),
+                onPressed: () => _save(_default),
+              ),
+            ],
+          ),
+          Text(
+            _invalid
+                ? (zh ? '请输入 0 到 1 之间的数字。' : 'Enter a number from 0 to 1.')
+                : (zh
+                      ? '调低可增加背景联想，默认 $_default。'
+                      : 'Lower values allow more associations. Default $_default.'),
+            style: theme.textTheme.bodySmall?.copyWith(
+              color: _invalid
+                  ? theme.colorScheme.error
+                  : theme.colorScheme.onSurfaceVariant,
+            ),
+          ),
+        ],
+      ),
     );
   }
 }

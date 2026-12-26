@@ -45,6 +45,7 @@ import '../models/workspace_binding.dart';
 import '../models/context_operation.dart';
 import '../models/context_operation_summary.dart';
 import '../models/compress_context_options.dart';
+import '../models/input_cost.dart';
 import '../models/token_usage.dart';
 import '../models/conversation.dart';
 import '../models/conversation_mcp_settings.dart';
@@ -318,6 +319,29 @@ class ChatDatabaseRepository {
 
   Future<GenerationRun?> getGenerationRun(String id) =>
       GenerationRunCommands(_db).get(id);
+
+  /// Measure from the previous terminal state (including all tool rounds)
+  /// to the new send. Missing history or overlapping runs imply no refresh.
+  Future<Duration?> idleBeforeRun(String conversationId, String runId) async {
+    final row = await _db
+        .customSelect(
+          '''
+      SELECT r.created_at - MAX(p.terminal_at) AS gap
+      FROM generation_run_rows r
+      JOIN generation_run_rows p ON p.conversation_id = r.conversation_id
+        AND p.id != r.id
+      WHERE r.id = ? AND r.conversation_id = ?
+      GROUP BY r.id
+      HAVING COUNT(*) = COUNT(p.terminal_at)
+      ''',
+          variables: [
+            Variable<String>(runId),
+            Variable<String>(conversationId),
+          ],
+        )
+        .getSingleOrNull();
+    return row == null ? null : Duration(microseconds: row.read<int>('gap'));
+  }
 
   Future<GenerationRun?> latestGenerationRun(String conversationId) =>
       GenerationRunCommands(_db).latestFor(conversationId);
@@ -2752,20 +2776,126 @@ class ChatDatabaseRepository {
     }, resultCount: (rows) => rows.length);
   }
 
-  Future<String> getConversationSummarySource(
+  // Regeneration must not count the same user turn again. Use the original
+  // group anchor even when the selected answer is a newly appended revision.
+  Future<String?> digestTurn(String conversationId, String replyId) async {
+    final row = await _db
+        .customSelect(
+          '''
+SELECT COALESCE(u.group_id,u.id) AS turn
+FROM message_rows a
+JOIN message_rows u ON u.conversation_id=a.conversation_id AND u.role='user'
+WHERE a.id=? AND a.conversation_id=? AND a.role='assistant' AND a.is_streaming=0
+AND u.message_order < COALESCE((SELECT message_order FROM message_rows
+  WHERE id=a.group_id AND conversation_id=a.conversation_id),a.message_order)
+ORDER BY u.message_order DESC LIMIT 1
+''',
+          variables: [
+            Variable<String>(replyId),
+            Variable<String>(conversationId),
+          ],
+        )
+        .getSingleOrNull();
+    return row?.read<String>('turn');
+  }
+
+  Future<bool> hasImportantDigestMemory(
+    String conversationId,
+    String assistantId,
+    int sinceMs,
+  ) async {
+    final row = await _db
+        .customSelect(
+          r'''
+SELECT 1 FROM memory_entry_rows
+WHERE status='active' AND (scope='global' OR assistant_id=?)
+AND updated_at>=? AND json_valid(payload)
+AND json_extract(payload,'$.metadata.sourceConversationId')=?
+AND COALESCE(json_extract(payload,'$.metadata.manualImportance'),
+             json_extract(payload,'$.metadata.importance'))='high'
+LIMIT 1
+''',
+          variables: [
+            Variable<String>(assistantId),
+            Variable<int>(sinceMs * 1000),
+            Variable<String>(conversationId),
+          ],
+        )
+        .getSingleOrNull();
+    return row != null;
+  }
+
+  // Local, derived data. Keep both the note and all its cursors in one row.
+  Future<String?> readDigestState(String scope) async {
+    final table = _db.chatStorageMetaRows;
+    final row = await (_db.select(
+      table,
+    )..where((t) => t.key.equals('memory.digest.v1.$scope'))).getSingleOrNull();
+    return row?.value;
+  }
+
+  Future<bool> publishDigestState(
+    String scope, {
+    required String? expected,
+    required String value,
+    required Future<void> Function() validate,
+  }) => _writeTransaction(() async {
+    if (await readDigestState(scope) != expected) return false;
+    await validate();
+    await _db
+        .into(_db.chatStorageMetaRows)
+        .insertOnConflictUpdate(
+          ChatStorageMetaRowsCompanion.insert(
+            key: 'memory.digest.v1.$scope',
+            value: value,
+          ),
+        );
+    return true;
+  });
+
+  /// Only IDs and mutation clocks. Digest cursors must notice edits and
+  /// branch switches even if the conversation's message count is unchanged.
+  Future<List<({String id, int clock, bool streaming})>> digestRevisions(
+    String conversationId,
+  ) async {
+    await _timelineIndex.ensureConversation(conversationId);
+    final rows = await _db
+        .customSelect(
+          '''
+SELECT m.id, COALESCE(m.updated_at, m.timestamp) AS clock, m.is_streaming
+FROM timeline_group_rows g
+LEFT JOIN timeline_selection_rows s
+  ON s.conversation_id=g.conversation_id AND s.group_id=g.group_id
+JOIN message_rows m ON m.id=${MessageTimelineIndex.selectedRevision('g')}
+WHERE g.conversation_id=? AND m.role IN ('user','assistant')
+ORDER BY g.anchor_order,g.group_id
+''',
+          variables: [Variable<String>(conversationId)],
+        )
+        .get();
+    return [
+      for (final row in rows)
+        (
+          id: row.read<String>('id'),
+          clock: row.read<int>('clock'),
+          streaming: row.read<bool>('is_streaming'),
+        ),
+    ];
+  }
+
+  Future<List<ChatMessageText>> getConversationSummarySource(
     String conversationId, {
     required int start,
     required int end,
   }) async {
     await _timelineIndex.ensureConversation(conversationId);
     return _db.transaction(() async {
-      const maxChars = 2000;
       final total = await _indexedMessageCount(conversationId);
       final first = start.clamp(0, total);
       final afterLast = end.clamp(0, total);
-      if (first >= afterLast) return '';
+      if (first >= afterLast) return <ChatMessageText>[];
       // The summary cursor counts all raw revisions. Locate its endpoints on
-      // the order index before filtering for user messages.
+      // the order index before filtering for visible versions.
       Future<int> orderAt(int index) async {
         final fromEnd = total - 1 - index;
         final descending = fromEnd < index;
@@ -2782,47 +2912,28 @@ class ChatDatabaseRepository {
         return row.read<int>('message_order');
       }
 
-      var cursor = await orderAt(first) - 1;
-      final lastOrder = await orderAt(afterLast - 1);
-      final content = StringBuffer();
-      while (cursor < lastOrder) {
-        final page = await _db
-            .customSelect(
-              "SELECT id, message_order FROM message_rows WHERE conversation_id = ? AND role = 'user' "
-              "AND message_order > ? AND message_order <= ? ORDER BY message_order LIMIT 20",
-              variables: [
-                Variable<String>(conversationId),
-                Variable<int>(cursor),
-                Variable<int>(lastOrder),
-              ],
-            )
-            .get();
-        if (page.isEmpty) break;
-        cursor = page.last.read<int>('message_order');
-        final ids = [for (final row in page) row.read<String>('id')];
-        final texts = await getMessageTexts(
-          ids,
-          trimmedPrefixLength: maxChars - content.length,
-        );
-        for (final message in texts) {
-          final text = message.text;
-          if (text.isEmpty) continue;
-          if (content.isNotEmpty) {
-            final space = maxChars - content.length;
-            if (space <= 2) {
-              return content.toString() + '\n\n'.substring(0, space);
-            }
-            content.write('\n\n');
-          }
-          final remaining = maxChars - content.length;
-          if (text.length >= remaining) {
-            content.write(text.substring(0, utf16SafeHeadEnd(text, remaining)));
-            return content.toString();
-          }
-          content.write(text);
-        }
-      }
-      return content.toString();
+      // Bound first-time backfills, retaining the latest visible dialogue.
+      final rows = await _db
+          .customSelect(
+            '''
+SELECT m.id FROM message_rows m
+JOIN timeline_group_rows g ON g.conversation_id = m.conversation_id AND g.group_id = COALESCE(m.group_id, m.id)
+LEFT JOIN timeline_selection_rows s ON s.conversation_id = g.conversation_id AND s.group_id = g.group_id
+WHERE m.conversation_id = ? AND m.message_order BETWEEN ? AND ?
+  AND m.role IN ('user','assistant')
+  AND (g.version_count = 1 OR m.id = ${MessageTimelineIndex.selectedRevision('g')})
+ORDER BY g.anchor_order DESC LIMIT 60
+''',
+            variables: [
+              Variable<String>(conversationId),
+              Variable<int>(await orderAt(first)),
+              Variable<int>(await orderAt(afterLast - 1)),
+            ],
+          )
+          .get();
+      return getMessageTexts([
+        for (final row in rows.reversed) row.read<String>('id'),
+      ], previewLength: 4000);
     });
   }
 
@@ -2831,15 +2942,20 @@ class ChatDatabaseRepository {
   Future<List<ChatMessageText>> getMessageTexts(
     List<String> ids, {
     int? trimmedPrefixLength,
+    int? previewLength,
   }) async {
     if (ids.isEmpty) return const [];
     const body = '''(SELECT GROUP_CONCAT(payload, '') FROM (
   SELECT p.payload FROM message_part_rows p WHERE p.revision_id = m.id AND p.kind = 'text'
   ORDER BY p.ordinal
 ))''';
-    final projection = trimmedPrefixLength == null
-        ? body
-        : 'kelivo_trimmed_prefix($body, ?2)';
+    assert(trimmedPrefixLength == null || previewLength == null);
+    final limit = previewLength ?? trimmedPrefixLength;
+    final projection = previewLength != null
+        ? 'kelivo_trimmed_preview($body, ?2)'
+        : trimmedPrefixLength != null
+        ? 'kelivo_trimmed_prefix($body, ?2)'
+        : body;
     final rows = await _db
         .customSelect(
           '''
@@ -2849,7 +2965,7 @@ ORDER BY requested.key
 ''',
           variables: [
             Variable<String>(jsonEncode(ids)),
-            if (trimmedPrefixLength != null) Variable<int>(trimmedPrefixLength),
+            if (limit != null) Variable<int>(limit),
           ],
         )
         .get();
@@ -2873,7 +2989,7 @@ ORDER BY requested.key
     required int watermark,
     required int minAssistantTurns,
     required int firstWindowLimit,
-    required int textPrefixLength,
+    required int textPreviewLength,
     required bool Function(String role, String text) addText,
   }) async {
     await _timelineIndex.ensureConversation(conversationId);
@@ -2955,7 +3071,7 @@ ORDER BY m.message_order DESC LIMIT 20
         final ids = [for (final item in page) item.read<String>('id')];
         for (final message in await getMessageTexts(
           ids,
-          trimmedPrefixLength: textPrefixLength,
+          previewLength: textPreviewLength,
         )) {
           if (!addText(message.role, message.text)) {
             return bounds;
@@ -4802,6 +4918,46 @@ ORDER BY m.message_order DESC LIMIT 20
       await _replaceMcpServers(conversation.id, conversation.mcpServerIds);
     });
   }
+
+  /// Write the note and its visibility together without replacing unrelated
+  /// conversation settings or bringing a deleted conversation back to life.
+  Future<void> saveSummarySettings(
+    Conversation original, {
+    required String? summary,
+    required bool excluded,
+    required int cursor,
+  }) => _db.transaction(() async {
+    final table = _db.conversationRows;
+    final row = await (_db.select(
+      table,
+    )..where((t) => t.id.equals(original.id))).getSingleOrNull();
+    if (row == null || row.assistantId != original.assistantId) {
+      throw StateError('conversation_changed');
+    }
+    final extras = Map<String, dynamic>.from(_decodeExtrasJson(row.extrasJson));
+    if (row.summary != original.summary ||
+        row.lastSummarizedMessageCount != original.lastSummarizedMessageCount ||
+        (extras[Conversation.excludeSummaryKey] == true) !=
+            original.summaryExcluded) {
+      throw StateError('summary_changed');
+    }
+    if (excluded) {
+      extras[Conversation.excludeSummaryKey] = true;
+    } else {
+      extras.remove(Conversation.excludeSummaryKey);
+    }
+    final clock = _nextConversationClock(
+      storedExtrasJson: row.extrasJson,
+      storedUpdatedAtUs: row.updatedAt.microsecondsSinceEpoch,
+    );
+    await (_db.update(table)..where((t) => t.id.equals(original.id))).write(
+      ConversationRowsCompanion(
+        summary: Value(summary),
+        lastSummarizedMessageCount: Value(cursor),
+        extrasJson: Value(_extrasWithSyncClock(extras, clock.syncClock)),
+      ),
+    );
+  });
 
   /// Reads [conversationId]'s extras, applies [update], and writes the result
   /// in one transaction.
@@ -8349,6 +8505,7 @@ FROM conversation_rows;
             cacheWriteTokens: message.cacheWriteTokens,
             finishUsage: Value(message.finishUsage),
             requestCount: message.requestCount,
+            inputCost: message.inputCost,
             firstResponseMs: message.firstResponseMs,
             firstTokenMs: message.firstTokenMs,
             quotes: message.quotes,
@@ -9781,6 +9938,7 @@ FROM conversation_rows;
       reasoningTokens: _tokenExtraInt(extras, _reasoningTokensExtraKey),
       cacheWriteTokens: _tokenExtraInt(extras, _cacheWriteTokensExtraKey),
       requestCount: _tokenExtraInt(extras, _requestCountExtraKey),
+      inputCost: InputCost.read(extras[_costKey]),
       finishUsage: extras[_finishUsageExtraKey] is Map
           ? TokenUsage.fromJson(
               Map<String, dynamic>.from(extras[_finishUsageExtraKey] as Map),
@@ -10108,6 +10266,7 @@ FROM conversation_rows;
           cacheWriteTokens: message.cacheWriteTokens,
           finishUsage: Value(message.finishUsage),
           requestCount: message.requestCount,
+          inputCost: message.inputCost,
           firstResponseMs: message.firstResponseMs,
           firstTokenMs: message.firstTokenMs,
           quotes: message.quotes,
@@ -10255,6 +10414,7 @@ FROM conversation_rows;
   static const _reasoningTokensExtraKey = 'tokens.reasoning';
   static const _cacheWriteTokensExtraKey = 'tokens.cacheWrite';
   static const _finishUsageExtraKey = 'tokens.finish';
+  static const _costKey = 'tokens.inputEstimate';
   static const _requestCountExtraKey = 'tokens.requests';
   static const _firstTokenMsExtraKey = 'timing.firstTokenMs';
   static const _firstResponseMsExtraKey = 'timing.firstResponseMs';
@@ -10284,6 +10444,7 @@ FROM conversation_rows;
     int? cacheWriteTokens,
     Value<TokenUsage?> finishUsage = const Value.absent(),
     int? requestCount,
+    InputCost? inputCost,
     int? firstResponseMs,
     int? firstTokenMs,
     List<QuoteRef>? quotes,
@@ -10295,6 +10456,7 @@ FROM conversation_rows;
     if (cacheWriteTokens != null) {
       extras[_cacheWriteTokensExtraKey] = cacheWriteTokens;
     }
+    if (inputCost != null) extras[_costKey] = inputCost.toJson();
     if (requestCount != null) extras[_requestCountExtraKey] = requestCount;
     if (finishUsage.present) {
       final usage = finishUsage.value;
@@ -10660,6 +10822,104 @@ FROM conversation_rows;
               .cast<String, dynamic>(),
         ),
     ];
+  }
+
+  // Per-revision recall references travel with the message. Do not mix
+  // these with the singleton profile snapshot or modify the text parts.
+  static const _recallKey = 'memory.recall.v1';
+
+  Future<void> freezeRecall(
+    String conversationId,
+    String id,
+    Map<String, dynamic> value,
+  ) => _db.transaction(() async {
+    final table = _db.messageRows;
+    final row =
+        await (_db.select(table)..where(
+              (m) =>
+                  m.id.equals(id) &
+                  m.conversationId.equals(conversationId) &
+                  m.role.equals('user'),
+            ))
+            .getSingleOrNull();
+    if (row == null) return;
+    final extras = Map<String, dynamic>.of(_decodeExtrasJson(row.extrasJson));
+    if (extras.containsKey(_recallKey)) return;
+    extras[_recallKey] = value;
+    final now = DateTime.now().toUtc();
+    await (_db.update(table)..where((m) => m.id.equals(id))).write(
+      MessageRowsCompanion(
+        extrasJson: Value(jsonEncode(extras)),
+        updatedAt: Value(now.isBefore(row.timestamp) ? row.timestamp : now),
+      ),
+    );
+  });
+
+  Future<Map<String, dynamic>> readRecall(
+    String conversationId,
+    List<String> ids,
+  ) async {
+    if (ids.isEmpty) return {};
+    final rows = await _db
+        .customSelect(
+          '''
+SELECT m.id,m.extras_json FROM json_each(?) ids JOIN message_rows m ON m.id=ids.value
+WHERE m.conversation_id=? AND m.role='user' AND instr(m.extras_json, ?) > 0
+ORDER BY ids.key
+''',
+          variables: [
+            Variable<String>(jsonEncode(ids)),
+            Variable<String>(conversationId),
+            Variable<String>(_recallKey),
+          ],
+        )
+        .get();
+    return {
+      for (final row in rows)
+        row.read<String>('id'): _decodeExtrasJson(
+          row.read<String>('extras_json'),
+        )[_recallKey],
+    };
+  }
+
+  // Recheck access and selected versions in one batch. Never rerun FTS.
+  Future<Map<String, ({String text, String role})>> recallHistorySources(
+    String assistantId,
+    List<String> ids,
+  ) async {
+    if (ids.isEmpty) return {};
+    final rows = await _db
+        .customSelect(
+          '''
+SELECT m.id, m.role, (SELECT substr(group_concat(payload, ''), 1, 4096) FROM (
+  SELECT p.payload FROM message_part_rows p
+  WHERE p.revision_id=m.id AND p.kind='text' ORDER BY p.ordinal
+)) AS body
+FROM json_each(?) ids JOIN message_rows m ON m.id=ids.value
+JOIN conversation_rows c ON c.id=m.conversation_id
+WHERE c.assistant_id=? AND m.is_streaming=0 AND m.role IN ('user','assistant')
+AND m.version=(
+  SELECT COALESCE(MAX(CASE WHEN v.version=CAST(s.value AS INTEGER) THEN v.version END), MAX(v.version))
+  FROM message_rows v LEFT JOIN json_each(c.version_selections_json) s
+    ON s.key=COALESCE(m.group_id,m.id)
+  WHERE v.conversation_id=m.conversation_id
+    AND (v.group_id=COALESCE(m.group_id,m.id)
+      OR (v.group_id IS NULL AND v.id=COALESCE(m.group_id,m.id)))
+)
+''',
+          variables: [
+            Variable<String>(jsonEncode(ids)),
+            Variable<String>(assistantId),
+          ],
+        )
+        .get();
+    return {
+      for (final row in rows)
+        row.read<String>('id'): (
+          role: row.read<String>('role'),
+          text: row.readNullable<String>('body') ?? '',
+        ),
+    };
   }
 
   Future<MessagePromptRow?> getMessagePrompt(String revisionId) {

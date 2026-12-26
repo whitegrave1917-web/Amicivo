@@ -137,6 +137,37 @@ void main() {
     expect(find.text('Alpha'), findsOneWidget);
   });
 
+  testWidgets('pin and unpin from the memory list', (tester) async {
+    final h = await _createHarness();
+    for (final name in ['First fact', 'Second fact']) {
+      await h.memoryV2.create(
+        scope: MemoryScope.global,
+        type: MemoryType.identity,
+        content: name,
+        source: MemorySource.manual,
+      );
+    }
+    await h.memoryV2.refreshAll();
+    await tester.pumpWidget(_wrap(h, const MemoryEntriesContent()));
+    await tester.pumpAndSettle();
+    final target = h.memoryV2.entries.last.id;
+    await tester.tap(find.byTooltip('Pin').last);
+    await tester.pumpAndSettle();
+    expect(h.memoryV2.entries.first.id, target);
+    expect(h.memoryV2.entries.first.pinned, isTrue);
+    expect(find.byTooltip('Unpin'), findsOneWidget);
+    await tester.tap(find.byTooltip('Unpin'));
+    await tester.pumpAndSettle();
+    expect(h.memoryV2.entries.any((e) => e.pinned), isFalse);
+    await tester.enterText(find.byType(EditableText).first, 'Second');
+    await tester.pumpAndSettle();
+    expect(find.text('First fact'), findsNothing);
+    await tester.tap(find.byTooltip('Pin'));
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('Unpin'), findsOneWidget);
+    expect(find.text('First fact'), findsNothing);
+  });
+
   testWidgets('archive restore and hard delete reach provider with confirm', (
     tester,
   ) async {

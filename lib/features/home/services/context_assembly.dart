@@ -60,6 +60,7 @@ class ContextAssemblyPreview {
     required Set<String> mcpToolNames,
     required List<ContextImageRef> images,
     RequestImageContext? imageContext,
+    void Function(Map<String, dynamic>, ContextSegment)? onSegment,
   }) {
     tools = RequestImageContext.toolsForRequest(
       tools,
@@ -115,6 +116,7 @@ class ContextAssemblyPreview {
           elideDataUris: false,
         ),
       ]) {
+        onSegment?.call(message, segment);
         text.putIfAbsent(segment.source, StringBuffer.new).write(segment.text);
         if (const {
               ContextSource.systemPrompt,

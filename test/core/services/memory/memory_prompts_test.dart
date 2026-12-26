@@ -7,6 +7,54 @@ import 'package:timezone/timezone.dart' as tz;
 import 'package:Cuplivo/core/services/memory/memory_prompts.dart';
 
 void main() {
+  test('both default languages keep the memory pipeline input slots', () {
+    void slots(String prompt, List<String> names) {
+      expect(
+        RegExp(r'\{\{(\w+)\}\}').allMatches(prompt).map((m) => m[1]),
+        unorderedEquals(names),
+      );
+    }
+
+    for (final prompt in [MemoryPrompts.gateZh, MemoryPrompts.gateEn]) {
+      slots(prompt, ['conversation']);
+      for (final value in ['true', 'false']) {
+        expect(
+          prompt,
+          contains('<gate><user_memory>$value</user_memory></gate>'),
+        );
+      }
+    }
+    for (final prompt in [MemoryPrompts.extractZh, MemoryPrompts.extractEn]) {
+      slots(prompt, ['existingMemory', 'conversation']);
+      expect(prompt, contains('<extracted/>'));
+      for (final type in ['identity', 'workflow', 'voice', 'instruction']) {
+        expect(prompt, contains(type));
+      }
+    }
+    for (final prompt in [MemoryPrompts.smartAddZh, MemoryPrompts.smartAddEn]) {
+      slots(prompt, ['type', 'newInfo', 'entriesText']);
+    }
+    for (final prompt in [
+      MemoryPrompts.smartAddBatchZh,
+      MemoryPrompts.smartAddBatchEn,
+    ]) {
+      slots(prompt, ['itemsText', 'entriesText']);
+      expect(prompt, contains('"index":1'));
+    }
+    for (final prompt in [
+      MemoryPrompts.profileDistillZh,
+      MemoryPrompts.profileDistillEn,
+    ]) {
+      slots(prompt, ['profileBlock', 'identityEntries']);
+      expect(prompt, contains('{"fields":[]}'));
+    }
+    for (final prompt in [MemoryPrompts.rulesZh, MemoryPrompts.rulesEn]) {
+      for (final tool in ['memory_update', 'memory_edit', 'memory_delete']) {
+        expect(prompt, contains(tool));
+      }
+    }
+  });
+
   group('formatCurrentTimeTag (§9.1)', () {
     test('ISO 8601 includes signed offsets, fractional hours and DST', () {
       tz_data.initializeTimeZones();

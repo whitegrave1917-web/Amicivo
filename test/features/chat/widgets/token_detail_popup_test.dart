@@ -7,6 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
 
 import 'package:Cuplivo/core/models/model_spec.dart';
+import 'package:Cuplivo/core/models/input_cost.dart';
 import 'package:Cuplivo/core/models/token_usage.dart';
 import 'package:Cuplivo/core/utils/model_cost.dart';
 import 'package:Cuplivo/features/chat/models/message_token_usage.dart';
@@ -83,6 +84,44 @@ const _fullStats = TokenDisplayWidget(
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
+  for (final requests in [1, 3]) {
+    testWidgets('request estimate scope and per-tool expansion $requests', (
+      tester,
+    ) async {
+      await tester.pumpWidget(
+        _harness(
+          child: Center(
+            child: TokenDetailPopup(
+              data: MessageTokenUsage(
+                turn: const TokenUsage(
+                  promptTokens: 400,
+                  totalTokens: 440,
+                  completionTokens: 40,
+                ),
+                requests: requests,
+                inputCost: const InputCost(
+                  {'tools': 300, 'system': 50, 'user': 10},
+                  {'get_time_info': 300},
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.text(requests == 1 ? 'Estimated input' : 'First request estimate'),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('+40'), requests == 1 ? findsOneWidget : findsNothing);
+      expect(find.text('get_time_info', findRichText: true), findsNothing);
+      final toggle = find.text('Estimates by tool');
+      await tester.ensureVisible(toggle);
+      await tester.tap(toggle);
+      await tester.pumpAndSettle();
+      expect(find.text('get_time_info', findRichText: true), findsOneWidget);
+    });
+  }
   for (final top in [32.0, 830.0]) {
     testWidgets(
       'stationary mouse keeps its click cursor as the usage popup opens at $top',

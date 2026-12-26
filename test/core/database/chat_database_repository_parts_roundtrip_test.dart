@@ -8,6 +8,7 @@ import 'package:Cuplivo/core/database/chat_database_repository.dart';
 import 'package:Cuplivo/core/models/chat_message.dart';
 import 'package:Cuplivo/core/models/conversation.dart';
 import 'package:Cuplivo/core/models/message_part.dart';
+import 'package:Cuplivo/core/models/input_cost.dart';
 import 'package:Cuplivo/core/models/token_usage.dart';
 
 void main() {
@@ -34,6 +35,7 @@ void main() {
       final message = ChatMessage(
         id: 'reply',
         requestCount: 3,
+        inputCost: const InputCost({'history': 5, 'tools': 12}, {'read': 12}),
         role: 'assistant',
         conversationId: conversation.id,
         parts: const [
@@ -71,6 +73,11 @@ void main() {
         message.parts.map((part) => part.kind),
       );
       expect(restored.requestCount, 3);
+      expect(restored.inputCost!.total, 17);
+      expect(
+        ChatMessage.fromJson(restored.copyWith().toJson()).inputCost!.tools,
+        {'read': 12},
+      );
       expect(ChatMessage.fromJson(restored.toJson()).requestCount, 3);
       expect(restored.parts[0], message.parts[0]);
       expect(restored.parts[2], message.parts[2]);

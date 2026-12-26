@@ -108,6 +108,7 @@ class MemoryEntry {
   final String? assistantId;
   final MemoryType type;
   final MemoryStatus status;
+  final bool pinned;
   final String content;
   final MemorySource source;
   final MemoryMetadata metadata;
@@ -122,6 +123,7 @@ class MemoryEntry {
     this.assistantId,
     required this.type,
     this.status = MemoryStatus.active,
+    this.pinned = false,
     required this.content,
     this.source = MemorySource.manual,
     this.metadata = const MemoryMetadata(),
@@ -137,6 +139,7 @@ class MemoryEntry {
     String? assistantId,
     MemoryType? type,
     MemoryStatus? status,
+    bool? pinned,
     String? content,
     MemorySource? source,
     MemoryMetadata? metadata,
@@ -151,6 +154,7 @@ class MemoryEntry {
     assistantId: clearAssistantId ? null : (assistantId ?? this.assistantId),
     type: type ?? this.type,
     status: status ?? this.status,
+    pinned: pinned ?? this.pinned,
     content: content ?? this.content,
     source: source ?? this.source,
     metadata:
@@ -170,6 +174,7 @@ class MemoryEntry {
     'assistantId': assistantId,
     'type': typeToString(type),
     'status': statusToString(status),
+    if (pinned) 'pinned': true,
     'content': content,
     'source': sourceToString(source),
     if (metadata.toPayload() case final values when values.isNotEmpty)
@@ -185,6 +190,7 @@ class MemoryEntry {
     return MemoryEntry(
       id: json['id'] as String,
       scope: scope,
+      pinned: json['pinned'] == true,
       assistantId: json['assistantId'] as String?,
       type: typeFromString(json['type'] as String),
       status: statusFromString((json['status'] as String?) ?? 'active'),

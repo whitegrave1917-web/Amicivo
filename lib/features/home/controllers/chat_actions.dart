@@ -1337,6 +1337,7 @@ class ChatActions {
       cacheWriteTokens: totalUsage?.cacheWriteTokens,
       finishUsage: finishUsage,
       clearFinishUsage: state.requestDispatched && finishUsage == null,
+      inputCost: state.inputCost,
       requestCount: state.requestCount,
       durationMs: state.durationMs,
       firstResponseMs: state.firstResponseMs,
@@ -2140,6 +2141,11 @@ class ChatActions {
           askUserService: askUserService,
           processingMessageId: assistantMessage.id,
           requiredAttachmentMessageId: requiredAttachmentMessageId,
+          newUserTurn:
+              input != null &&
+              !scheduled &&
+              !isContinuation &&
+              !input.skipMemoryRecall,
           recallUserMessageId: scheduled || input?.skipMemoryRecall == true
               ? null
               : requiredAttachmentMessageId,
@@ -4152,6 +4158,7 @@ class ChatActions {
       durationMs: finalDurationMs,
     );
 
+    await state.finishCost();
     final finalizedMessage = _streamingMessageSnapshot(state).copyWith(
       parts: assistantParts,
       totalTokens: state.totalTokens,

@@ -399,6 +399,29 @@ void main() {
     await tester.pump(const Duration(milliseconds: 350));
     a = ap.getById(_assistantId)!;
     expect(a.generateConversationSummary, isTrue);
+    expect(a.recentSummaryLimit, 5);
+    final count = find.byKey(const ValueKey('recent-summary-limit'));
+    await tester.ensureVisible(count);
+    await tester.pumpAndSettle();
+    expect(tester.widget<TextField>(count).controller!.text, '5');
+    await tester.tap(count);
+    await tester.pumpAndSettle();
+    for (final n in ['0', '1', '10', '11', '-2', 'abc', '']) {
+      await tester.enterText(count, n);
+      await tester.pumpAndSettle();
+      final expected = int.tryParse(n);
+      expect(
+        ap.getById(_assistantId)!.recentSummaryLimit,
+        expected != null && expected >= 0 && expected <= 10 ? expected : 10,
+      );
+    }
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pumpAndSettle();
+    expect(tester.widget<TextField>(count).controller!.text, '10');
+    await tester.enterText(count, '3');
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pumpAndSettle();
+    expect(ap.getById(_assistantId)!.recentSummaryLimit, 3);
 
     await _tapSwitchNearLabel(tester, 'Use long-term memory');
     await tester.pump();

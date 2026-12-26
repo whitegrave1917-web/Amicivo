@@ -111,6 +111,7 @@ List<MemoryEntry> selectCoreMemories(
       visible
           .where(
             (entry) =>
+                !entry.pinned &&
                 entry.status == MemoryStatus.active &&
                 entry.metadata.effectiveImportance == MemoryImportance.high &&
                 entry.metadata.stability != MemoryStability.temporary,
@@ -138,5 +139,9 @@ List<MemoryEntry> selectCoreMemories(
       selected.add(entry);
     }
   }
-  return selected;
+  // Explicit pins are independent of automatic core selection and its budget.
+  return [
+    ...visible.where((e) => e.pinned && e.status == MemoryStatus.active),
+    ...selected,
+  ];
 }

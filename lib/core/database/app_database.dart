@@ -961,7 +961,20 @@ class AppDatabase extends _$AppDatabase {
           directOnly: true,
           function: (args) => (args.single as String).length,
         );
-        // Background prompts consume a trimmed prefix. Clip on this worker
+        // Memory extraction needs final corrections too. Bound the text on
+        // the worker before sending it to the UI isolate.
+        database.createFunction(
+          functionName: 'kelivo_trimmed_preview',
+          argumentCount: const AllowedArgumentCount(2),
+          deterministic: true,
+          directOnly: true,
+          function: (args) => truncateHeadTailUtf16Safe(
+            (args[0] as String? ?? '').trim(),
+            args[1] as int,
+            marker: '…',
+          ),
+        );
+        // Summary prompts consume a trimmed prefix. Clip on this worker
         // before transferring text and keep the last Unicode scalar intact.
         database.createFunction(
           functionName: 'kelivo_trimmed_prefix',

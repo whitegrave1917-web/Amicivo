@@ -186,6 +186,9 @@ class DioHttpClient extends http.BaseClient {
     final method = request.method.toUpperCase();
 
     final logged = logMode != HttpLogMode.disabled && RequestLogger.enabled;
+    final timer = logged ? (Stopwatch()..start()) : null;
+    String contextFor(String stage, Object error) =>
+        'stage=$stage elapsedMs=${timer?.elapsedMilliseconds} type=${error is DioException ? error.type.name : error.runtimeType}';
     final media = logMode == HttpLogMode.media;
     String errorText(Object error) => media
         ? MediaHttpLog.text(error.toString())
@@ -211,7 +214,7 @@ class DioHttpClient extends http.BaseClient {
     } catch (error) {
       if (logged) {
         RequestLogger.logLine(
-          '[RES $reqId] error=${RequestLogger.escape(errorText(error))}',
+          '[RES $reqId] error=${RequestLogger.escape(errorText(error))} ${contextFor('prepare', error)}',
         );
       }
       rethrow;
@@ -340,6 +343,7 @@ class DioHttpClient extends http.BaseClient {
         decoder?.close();
       }
 
+      var receivedBytes = 0;
       final controller = StreamController<List<int>>(sync: true);
       final responseState = _ResponseStreamState(body.stream, controller);
       controller.onListen = () {
@@ -373,6 +377,7 @@ class DioHttpClient extends http.BaseClient {
                 mediaBody = null;
               }
             }
+            receivedBytes += chunk.length;
             logDecoder?.add(chunk);
             controller.add(chunk);
           },
@@ -381,7 +386,7 @@ class DioHttpClient extends http.BaseClient {
             finishLog(complete: false);
             if (logged && RequestLogger.enabled) {
               RequestLogger.logLine(
-                '[RES $reqId] error=${RequestLogger.escape(errorText(error))}',
+                '[RES $reqId] error=${RequestLogger.escape(errorText(error))} ${contextFor('responseStream', error)} status=$statusCode bytes=$receivedBytes',
               );
             }
             final failure =
@@ -428,6 +433,9 @@ class DioHttpClient extends http.BaseClient {
       if (logged && !media && RequestLogger.enabled && statusCode >= 400) {
         final bytes = await _readLimited(controller.stream, maxErrorBodyBytes);
         final text = RequestLogger.safeDecodeUtf8(bytes);
+        RequestLogger.logLine(
+          '[RES $reqId] error=HTTP $statusCode stage=response elapsedMs=${timer?.elapsedMilliseconds} bytes=${bytes.length}${bytes.length >= maxErrorBodyBytes ? ' limitReached=true' : ''}',
+        );
         if (text.isNotEmpty) {
           RequestLogger.logLine(
             '[RES $reqId] body=${RequestLogger.escape(LogRedactor.redactBody(RequestLogger.elidePayloads(text)))}',
@@ -461,7 +469,7 @@ class DioHttpClient extends http.BaseClient {
     } on DioException catch (e) {
       if (logged && RequestLogger.enabled) {
         RequestLogger.logLine(
-          '[RES $reqId] dio_error=${RequestLogger.escape(media ? errorText(e) : LogRedactor.redactText(RequestLogger.elidePayloads(e.toString())))}',
+          '[RES $reqId] dio_error=${RequestLogger.escape(media ? errorText(e) : LogRedactor.redactText(RequestLogger.elidePayloads(e.toString())))} ${contextFor('transport', e)}',
         );
         final status = e.response?.statusCode;
         if (status != null) {
@@ -478,7 +486,7 @@ class DioHttpClient extends http.BaseClient {
     } catch (e) {
       if (logged && RequestLogger.enabled) {
         RequestLogger.logLine(
-          '[RES $reqId] error=${RequestLogger.escape(errorText(e))}',
+          '[RES $reqId] error=${RequestLogger.escape(errorText(e))} ${contextFor('transport', e)}',
         );
       }
       throw TransportClientException(e, uri);

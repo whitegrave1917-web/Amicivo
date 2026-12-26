@@ -12722,6 +12722,10 @@ class AppLocalizationsKo extends AppLocalizations {
       '먼저 ChatGPT 보안 설정 또는 작업 공간 권한에서 기기 코드 로그인을 활성화하세요.';
 
   @override
+  String get oauthBrowserClosed =>
+      '인증이 완료되기 전에 브라우저가 닫혔습니다. 기기 코드로 로그인할 수 있습니다.';
+
+  @override
   String get oauthDeviceLogin => '기기 코드 사용';
 
   @override

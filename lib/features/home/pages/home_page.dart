@@ -612,6 +612,7 @@ class _HomePageState extends State<HomePage>
                   icon: const Icon(Icons.play_circle_outline),
                   onPressed: () async {
                     await previewBark(
+                      context,
                       context.read<SettingsProvider>().borzoiBark,
                     );
                   },
@@ -640,6 +641,7 @@ class _HomePageState extends State<HomePage>
     try {
       await _petChannel.invokeMethod<void>('start', {
         'session': _pet.bind(target),
+        'language': Localizations.localeOf(context).languageCode,
         'scale': context.read<SettingsProvider>().borzoiScale,
       });
     } catch (_) {

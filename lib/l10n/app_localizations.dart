@@ -23307,6 +23307,12 @@ abstract class AppLocalizations {
   /// **'Enable device code login in your ChatGPT security settings or workspace permissions first.'**
   String get oauthDeviceHint;
 
+  /// No description provided for @oauthBrowserClosed.
+  ///
+  /// In en, this message translates to:
+  /// **'Browser closed before authorization completed. You can use a device code on this phone.'**
+  String get oauthBrowserClosed;
+
   /// Button label to switch to device-code login instead of browser login.
   ///
   /// In en, this message translates to:

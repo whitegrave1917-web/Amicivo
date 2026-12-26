@@ -568,6 +568,10 @@ void main() {
     await tester.tap(find.text('Log in'));
     await tester.pumpAndSettle();
     expect(find.text('Use device code'), findsOneWidget);
+    expect(
+      find.textContaining('Browser closed before authorization'),
+      findsOneWidget,
+    );
     await tester.tap(find.text('Use device code'));
     await tester.pumpAndSettle();
     expect(service.methods, [false, true]);

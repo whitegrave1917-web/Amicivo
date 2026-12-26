@@ -111,7 +111,10 @@ void main() {
       await tester.tap(find.byTooltip('试听狗叫').at(1));
       await tester.pumpAndSettle();
       expect(calls.single.method, 'previewBark');
-      expect(calls.single.arguments, 'pixel');
+      expect(calls.single.arguments, {'bark': 'pixel', 'language': 'zh'});
+      for (final label in ['我有问题', '解释屏幕内容', '翻译屏幕']) {
+        expect(find.text(label), findsOneWidget);
+      }
       expect(settings.borzoiBark, BorzoiBark.recorded);
       await tester.tap(find.text('复古电子狗叫'));
       await tester.pumpAndSettle();

@@ -41,9 +41,12 @@ class _MemoryPromptTail {
       _ => null,
     };
     if (prefix == null || text.isEmpty) return true;
-    final line = text.length > maxMessageChars
-        ? '$prefix${text.substring(0, utf16SafeHeadEnd(text, maxMessageChars))}…'
-        : '$prefix$text';
+    final preview = truncateHeadTailUtf16Safe(
+      text,
+      maxMessageChars,
+      marker: '…',
+    );
+    final line = '$prefix$preview';
     _length += (_lines.isEmpty ? 0 : 2) + line.length;
     _lines.add(line);
     return _length <= 12000;
@@ -437,8 +440,7 @@ class MemoryPipelineService {
           ? 0
           : assistant.memoryOrganizeEveryNTurns.clamp(1, 20),
       firstWindowLimit: firstWindowCap,
-      // The extra unit distinguishes an exact fit from a truncated message.
-      textPrefixLength: _MemoryPromptTail.maxMessageChars + 1,
+      textPreviewLength: _MemoryPromptTail.maxMessageChars,
       addText: tail.addText,
     );
     if (window == null) {
@@ -719,22 +721,30 @@ class MemoryPipelineService {
     }
 
     // ── Smart Add ─────────────────────────────────────────────────────────
-    final smartItems = <SmartAddItem>[
-      for (final item in extracted.items)
-        () {
-          final scope = MemorySmartAdd.resolveScopeForExtracted(
-            policy: assistant.memoryWriteScope,
-            scopeAttr: item.scopeAttr,
-          );
-          return SmartAddItem(
-            type: item.type,
-            content: item.content,
-            scope: scope,
-            assistantId: scope == MemoryScope.assistant ? assistant.id : null,
-            metadata: MemoryMetadata(sourceConversationId: conversationId),
-          );
-        }(),
-    ];
+    final smartItems = <SmartAddItem>[];
+    final seen = <(MemoryScope, MemoryType, String)>{};
+    for (final item in extracted.items) {
+      final scope = MemorySmartAdd.resolveScopeForExtracted(
+        policy: assistant.memoryWriteScope,
+        scopeAttr: item.scopeAttr,
+      );
+      if (!seen.add((
+        scope,
+        item.type,
+        MemoryEntry.normalizeContent(item.content),
+      ))) {
+        continue;
+      }
+      smartItems.add(
+        SmartAddItem(
+          type: item.type,
+          content: item.content,
+          scope: scope,
+          assistantId: scope == MemoryScope.assistant ? assistant.id : null,
+          metadata: MemoryMetadata(sourceConversationId: conversationId),
+        ),
+      );
+    }
 
     final smartStep = handle?.beginStep(MemoryTraceStepKind.smartAdd);
     final smart = await smartAdd.addMany(
@@ -754,17 +764,41 @@ class MemoryPipelineService {
       'identityChanged': smart.identityChanged,
       'results': [for (final r in smart.results) r.toToolJson()],
     });
-    smartStep?.finish(MemoryTraceStepStatus.success);
+    final failed = smart.results.any(
+      (r) => r.reason == 'classification_failed',
+    );
+    smartStep?.finish(
+      failed ? MemoryTraceStepStatus.failed : MemoryTraceStepStatus.success,
+      error: failed ? 'smart_add_invalid_decision' : null,
+    );
+    // Retry on a later run only when nothing was written. Never replay
+    // successful merges or archives for a partially malformed batch.
+    if (failed && smart.results.every((r) => r.action == SmartAddAction.skip)) {
+      _skipStep(handle, MemoryTraceStepKind.profileDistiller);
+      return _failWindow(
+        failureKey: failureKey,
+        conversationId: conversationId,
+        windowEnd: windowEnd,
+        assistantId: assistant.id,
+        windowSize: window.length,
+        gate: gate,
+        error: 'smart_add_invalid_decision',
+      );
+    }
 
-    // ── Profile Distiller (identity changes only) ─────────────────────────
-    if (smart.identityChanged) {
+    final changedGlobalIdentity = smartItems.asMap().entries.any(
+      (entry) =>
+          entry.value.scope == MemoryScope.global &&
+          entry.value.type == MemoryType.identity &&
+          smart.results[entry.key].action != SmartAddAction.skip,
+    );
+    if (changedGlobalIdentity) {
       final distillStep = handle?.beginStep(
         MemoryTraceStepKind.profileDistiller,
       );
       try {
         final ok = await distiller.run(
           lang: lang,
-          assistantId: assistant.id,
           llmCall: llmCall,
           overrideZh: settings.memoryProfileDistillPromptZh,
           overrideEn: settings.memoryProfileDistillPromptEn,
@@ -782,13 +816,14 @@ class MemoryPipelineService {
       _skipStep(handle, MemoryTraceStepKind.profileDistiller);
     }
 
-    // Smart Add (including degraded) and Distiller failure both advance (§12.8).
+    // Partial writes and profile failures still advance the watermark.
     await _advance(conversationId, windowEnd);
     _windowFailures.remove(failureKey);
     return MemoryOrganizeResult(
       advanced: true,
       gate: gate,
       extractedCount: extracted.items.length,
+      error: failed ? 'smart_add_partial_failure' : null,
       windowSize: window.length,
     );
   }

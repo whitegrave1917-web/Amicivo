@@ -395,6 +395,32 @@ Sure:
       expect(r.id, e.id);
     });
 
+    test('partial batch skips missing and invalid extracted decisions', () async {
+      await seedAssistant('a1');
+      final batch = await smartAdd.addMany(
+        items: [
+          for (final content in ['first', 'second', 'third'])
+            SmartAddItem(
+              type: MemoryType.voice,
+              scope: MemoryScope.global,
+              content: content,
+            ),
+        ],
+        visibilityAssistantId: 'a1',
+        source: MemorySource.extracted,
+        lang: MemoryPromptLang.en,
+        mode: MemorySmartAddMode.batched,
+        llmCall: (_) async =>
+            '{"results":[{"index":1,"action":"NEW"},{"index":3,"action":"MERGE","targetId":"unknown","mergedContent":"bad"}]}',
+      );
+      expect(batch.results.map((r) => r.reason), [
+        null,
+        'classification_failed',
+        'classification_failed',
+      ]);
+      expect((await memoryRepository.readAll()).single.content, 'first');
+    });
+
     test('JSON failure degrades to NEW when not duplicate', () async {
       await seedAssistant('a1');
       final r = await smartAdd.addOne(

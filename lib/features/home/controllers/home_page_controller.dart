@@ -1697,6 +1697,7 @@ class HomePageController extends ChangeNotifier {
       }
       await _activateComposerDraft();
       _chatInitialized = true;
+      _viewModel.resumeDigests();
       if (ScheduledTasksService.supported) {
         if (ScheduledTasksService.instance.isIOS) {
           final binding = _scheduledPreparation =
@@ -4857,6 +4858,9 @@ class HomePageController extends ChangeNotifier {
   }
 
   void onAppLifecycleStateChanged(AppLifecycleState state) {
+    if (_chatInitialized && state == AppLifecycleState.resumed) {
+      _viewModel.resumeDigests();
+    }
     if (state != AppLifecycleState.resumed) {
       unawaited(
         _flushComposerDraft().catchError((Object error, StackTrace stack) {

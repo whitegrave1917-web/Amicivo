@@ -1,4 +1,13 @@
 import 'dart:convert';
+import 'package:Cuplivo/features/home/services/message_generation_service.dart';
+import 'package:Cuplivo/core/database/generation_run.dart';
+import 'package:Cuplivo/core/services/memory/digest_synthesis.dart';
+import 'package:Cuplivo/core/services/memory/digest_agent.dart';
+import 'package:Cuplivo/core/models/conversation.dart';
+import 'package:Cuplivo/features/home/services/recent_chat_summaries.dart';
+import 'package:Cuplivo/core/services/api/request_history_context.dart';
+import 'package:Cuplivo/core/services/api/request_image_context.dart';
+import 'package:Cuplivo/core/utils/multimodal_input_utils.dart';
 import 'dart:io';
 
 import 'package:Cuplivo/core/database/app_database.dart';
@@ -36,9 +45,14 @@ class _CountingTextRepository extends ChatDatabaseRepository {
   Future<List<ChatMessageText>> getMessageTexts(
     List<String> ids, {
     int? trimmedPrefixLength,
+    int? previewLength,
   }) {
     textReads.add(ids.length);
-    return super.getMessageTexts(ids, trimmedPrefixLength: trimmedPrefixLength);
+    return super.getMessageTexts(
+      ids,
+      trimmedPrefixLength: trimmedPrefixLength,
+      previewLength: previewLength,
+    );
   }
 }
 
@@ -218,6 +232,438 @@ void main() {
     ];
   }
 
+  test(
+    'continuity freezes the first opening, follows permissions and ignores recent summary count',
+    () async {
+      await seedAssistant('a1');
+      final who = assistant().copyWith(
+        allowPastConversationRecall: true,
+        generateConversationSummary: true,
+        recentSummaryLimit: 0,
+      );
+      final src = await chatService.createConversation(assistantId: 'a1');
+      final target = await chatService.createConversation(assistantId: 'a1');
+      Future<String> read(Conversation c, {bool persist = true}) =>
+          RecentChatSummaries.resolve(
+            chatService,
+            c,
+            who,
+            legacy: false,
+            persist: persist,
+            chinese: true,
+          );
+      Future<void> publish(String point, {bool replace = false}) async {
+        await chatRepository.putMessage(
+          ChatMessage(role: 'user', content: point, conversationId: src.id),
+        );
+        final local = DigestSynthesis.local(chatService, who, src)!;
+        final replies = [
+          '{"findings":[]}',
+          jsonEncode({
+            'items': [
+              {
+                'text': point,
+                'refs': ['s0'],
+              },
+            ],
+            'drop': [if (replace) 'p0'],
+          }),
+          '{"accept":true}',
+        ];
+        await DigestSynthesis(
+          DigestAgent(local.reader, (_, i, t) async => replies.removeAt(0)),
+          language: MemoryPromptLang.zh,
+        ).update(src.id);
+      }
+
+      final blank = await chatService.createConversation(assistantId: 'a1');
+      expect(await read(blank), isEmpty);
+      await publish('idea <A>');
+      expect(await read(blank), isEmpty);
+
+      final first = await read(target, persist: false);
+      expect(first, contains('idea &lt;A&gt;'));
+      expect(first, contains('<continuity_summary>'));
+      expect(first, isNot(contains('<recent_chats>')));
+      expect(
+        chatService.getConversation(target.id)!.extras,
+        isNot(contains(RecentChatSummaries.key)),
+      );
+      expect(await read(target), first);
+      await publish('plan B', replace: true);
+      expect(await read(target), first);
+      final next = await chatService.createConversation(assistantId: 'a1');
+      expect(await read(next), contains('plan B'));
+      expect(await read(src), isEmpty);
+      final other = await chatService.createConversation(
+        assistantId: 'a1',
+        extras: {'workspace.id': 'w'},
+      );
+      expect(await read(other), isEmpty);
+      await chatService.saveSummarySettings(
+        chatService.getConversation(src.id)!.copyWith(),
+        summary: 'hidden',
+        excluded: true,
+        cursor: 2,
+      );
+      expect(await read(target), isEmpty);
+    },
+  );
+
+  test(
+    'opening snapshot is scoped, frozen, removable and previewed without writes',
+    () async {
+      await seedAssistant('a1');
+      await seedAssistant('a2');
+      final who = assistant().copyWith(
+        allowPastConversationRecall: true,
+        generateConversationSummary: true,
+        recentSummaryLimit: 1,
+      );
+      final old = await chatService.createConversation(assistantId: 'a1');
+      await chatService.updateConversationSummary(old.id, 'older', 2);
+      final source = await chatService.createConversation(assistantId: 'a1');
+      await chatService.updateConversationSummary(source.id, 'hello <end>', 2);
+      for (final c in [
+        await chatService.createConversation(assistantId: 'a2'),
+        await chatService.createConversation(
+          assistantId: 'a1',
+          extras: {'workspace.id': 'elsewhere'},
+        ),
+      ]) {
+        await chatService.updateConversationSummary(c.id, 'hidden', 1);
+      }
+      final current = await chatService.createConversation(
+        assistantId: 'a1',
+        extras: {'unrelated': 1},
+      );
+      await chatService.updateConversationSummary(current.id, 'self', 1);
+      Future<String> read({bool persist = true, Assistant? override}) =>
+          RecentChatSummaries.resolve(
+            chatService,
+            current,
+            override ?? who,
+            legacy: false,
+            persist: persist,
+            chinese: true,
+          );
+      final preview = await read(persist: false);
+      expect(preview, contains('hello &lt;end&gt;'));
+      expect(
+        preview,
+        matches(
+          RegExp(
+            r'<summary date="\d{4}-\d{2}-\d{2}T\d{2}:\d{2}[+-]\d{2}:\d{2}">',
+          ),
+        ),
+      );
+      for (final word in ['older', 'hidden', 'self']) {
+        expect(preview, isNot(contains(word)));
+      }
+      expect(
+        (await chatRepository.getConversation(current.id))!.extras,
+        isNot(contains(RecentChatSummaries.key)),
+      );
+      expect(await read(), preview);
+      final saved = (await chatRepository.getConversation(current.id))!.extras;
+      expect(saved['unrelated'], 1);
+      expect(saved, contains(RecentChatSummaries.key));
+      final initial = chatService.getConversation(source.id)!.copyWith();
+      await chatService.saveSummarySettings(
+        initial,
+        summary: 'manual',
+        excluded: true,
+        cursor: 2,
+      );
+      expect(await read(), isEmpty);
+      final hidden = (await chatRepository.getConversation(source.id))!;
+      expect(hidden.summaryExcluded, isTrue);
+      expect(hidden.summary, 'manual');
+      await expectLater(
+        chatService.saveSummarySettings(
+          initial,
+          summary: 'stale',
+          excluded: false,
+          cursor: 2,
+        ),
+        throwsStateError,
+      );
+      await chatService.clearConversationSummary(current.id);
+      final fresh = await chatService.createConversation(assistantId: 'a1');
+      final next = await RecentChatSummaries.resolve(
+        chatService,
+        fresh,
+        who,
+        legacy: false,
+        persist: false,
+        chinese: true,
+      );
+      expect(next, contains('older'));
+      expect(next, isNot(contains('manual')));
+      await chatService.saveSummarySettings(
+        hidden,
+        summary: 'manual',
+        excluded: false,
+        cursor: 2,
+      );
+      expect(await read(), preview);
+      expect(
+        await RecentChatSummaries.resolve(
+          chatService,
+          fresh,
+          who,
+          legacy: false,
+          persist: false,
+          chinese: true,
+        ),
+        contains('manual'),
+      );
+      await chatService.updateConversationSummary(source.id, 'replacement', 4);
+      expect(await read(), preview);
+      expect(
+        await read(override: who.copyWith(recentSummaryLimit: 0)),
+        isEmpty,
+      );
+      expect(
+        await read(override: who.copyWith(allowPastConversationRecall: false)),
+        isEmpty,
+      );
+      await chatService.clearConversationSummary(source.id);
+      expect(await read(), isEmpty);
+    },
+  );
+
+  test(
+    'both opening sections freeze together; completed chats never backfill',
+    () async {
+      await seedAssistant('a1');
+      final who = assistant().copyWith(
+        allowPastConversationRecall: true,
+        generateConversationSummary: true,
+        recentSummaryLimit: 1,
+      );
+      final source = await chatService.createConversation(assistantId: 'a1');
+      await chatService.updateConversationSummary(source.id, 'old short', 2);
+      final local = DigestSynthesis.local(chatService, who, source)!;
+      await local.editNote(0, 'old long');
+      Future<Conversation> seed({bool streaming = false}) async {
+        final chat = await chatService.createConversation(assistantId: 'a1');
+        await chatService.addMessage(
+          conversationId: chat.id,
+          role: 'user',
+          content: 'hello',
+        );
+        await chatService.addMessage(
+          conversationId: chat.id,
+          role: 'assistant',
+          content: streaming ? '' : 'done',
+          isStreaming: streaming,
+        );
+        return chat;
+      }
+
+      Future<String> read(Conversation c, {bool persist = true}) =>
+          RecentChatSummaries.resolve(
+            chatService,
+            c,
+            who,
+            legacy: false,
+            persist: persist,
+            chinese: true,
+          );
+      final older = await seed();
+      expect(await read(older), isEmpty);
+      await chatService.addMessage(
+        conversationId: older.id,
+        role: 'user',
+        content: 'next',
+      );
+      expect(await read(older), isEmpty);
+      final active = await seed(streaming: true);
+      final first = await read(active);
+      expect(first, contains('old short'));
+      expect(first, contains('old long'));
+      await chatService.updateConversationSummary(source.id, 'new short', 4);
+      await local.editNote(1, 'new long');
+      expect(await read(active, persist: false), first);
+      expect(await read(active), first);
+      final next = await read(await seed(streaming: true));
+      expect(next, contains('new short'));
+      expect(next, contains('new long'));
+    },
+  );
+
+  test(
+    'opening refresh waits for idle expiry, skips previews and keeps unchanged snapshots',
+    () async {
+      await seedAssistant('a1');
+      final who = assistant().copyWith(
+        allowPastConversationRecall: true,
+        generateConversationSummary: true,
+        recentSummaryLimit: 1,
+      );
+      final source = await chatService.createConversation(assistantId: 'a1');
+      final target = await chatService.createConversation(assistantId: 'a1');
+      final local = DigestSynthesis.local(chatService, who, source)!;
+      Future<String> read({
+        String? run,
+        bool persist = true,
+        int minutes = 5,
+      }) => RecentChatSummaries.resolve(
+        chatService,
+        target,
+        who,
+        legacy: false,
+        persist: persist,
+        chinese: true,
+        refreshRunId: run,
+        cacheLifetime: Duration(minutes: minutes),
+      );
+      expect(await read(), isEmpty);
+      await chatService.updateConversationSummary(source.id, 'first short', 2);
+      await local.editNote(0, 'first long');
+      var at = DateTime.utc(2026, 1, 1);
+      Future<void> turn(String id, int gap) async {
+        at = at.add(Duration(minutes: gap));
+        final msg = await chatService.addMessage(
+          conversationId: target.id,
+          role: 'assistant',
+          content: id,
+        );
+        final run = await chatRepository.createGenerationRun(
+          id: id,
+          conversationId: target.id,
+          targetRevisionId: msg.id,
+          createdAt: at,
+        );
+        at = at.add(const Duration(minutes: 3));
+        await chatRepository.transitionGenerationRun(
+          id: id,
+          expectedState: run.state,
+          expectedStateRevision: 0,
+          nextState: GenerationRunState.interrupted,
+          updatedAt: at,
+        );
+      }
+
+      await turn('first', 0);
+      expect(await read(run: 'first'), isEmpty);
+      await turn('warm', 4);
+      expect(await read(run: 'warm'), isEmpty);
+      await turn('cold', 5);
+      expect(await read(run: 'cold', persist: false), isEmpty);
+      expect(await read(), isEmpty);
+      final updated = await read(run: 'cold');
+      expect(updated, contains('first short'));
+      expect(updated, contains('first long'));
+      await turn('unchanged', 10);
+      final rev = chatService.contextRevision(target.id);
+      expect(await read(run: 'unchanged'), updated);
+      expect(chatService.contextRevision(target.id), rev);
+      await local.editNote(1, 'second long');
+      await chatService.updateConversationSummary(source.id, 'second short', 4);
+      await turn('near', 59);
+      expect(await read(run: 'near', minutes: 60), updated);
+      await turn('expired', 60);
+      final fresh = await read(run: 'expired', minutes: 60);
+      expect(fresh, contains('second long'));
+      expect(fresh, contains('second short'));
+      expect(fresh, isNot(contains('first')));
+      expect(await read(), fresh);
+      expect('<recent_chats>'.allMatches(fresh), hasLength(1));
+      expect('<continuity_summary>'.allMatches(fresh), hasLength(1));
+    },
+  );
+
+  test('only enabled Claude cache control provides an idle window', () {
+    final config = ProviderConfig(
+      id: 'local',
+      name: 'local',
+      baseUrl: 'https://example.test',
+      apiKey: 'test',
+      models: const ['opaque'],
+      enabled: true,
+      providerType: ProviderKind.claude,
+    );
+    Duration? ttl(ProviderConfig c) =>
+        MessageGenerationService.openingCacheLifetime(c, 'opaque');
+    expect(ttl(config), isNull);
+    final enabled = config.copyWith(claudePromptCachingEnabled: true);
+    expect(ttl(enabled), const Duration(minutes: 5));
+    expect(
+      ttl(enabled.copyWith(claudePromptCachingTtl: '1h')),
+      const Duration(hours: 1),
+    );
+    expect(ttl(enabled.copyWith(providerType: ProviderKind.google)), isNull);
+    expect(ttl(enabled.copyWith(providerType: ProviderKind.openai)), isNull);
+  });
+
+  test('an empty opening is not backfilled in later rounds', () async {
+    await seedAssistant('a1');
+    final current = await chatService.createConversation(assistantId: 'a1');
+    final who = assistant().copyWith(
+      allowPastConversationRecall: true,
+      generateConversationSummary: true,
+    );
+    Future<String> read() => RecentChatSummaries.resolve(
+      chatService,
+      current,
+      who,
+      legacy: false,
+      persist: true,
+      chinese: true,
+    );
+    expect(await read(), isEmpty);
+    final later = await chatService.createConversation(assistantId: 'a1');
+    await chatService.updateConversationSummary(later.id, 'later', 2);
+    expect(await read(), isEmpty);
+  });
+
+  test('opening summaries share the profile slot exactly once per request', () {
+    for (final separate in [true, false]) {
+      final first = <String, dynamic>{
+        'role': 'user',
+        'content': 'original',
+        multimodalInternalRevisionIdKey: 'u',
+        imageContextOwnerKey: 'u',
+        if (!separate) userMemoryTextKey: 'profile',
+      };
+      final messages = <Map<String, dynamic>>[
+        {'role': 'system', 'content': 'rules'},
+        if (separate)
+          {
+            'role': 'user',
+            'content': 'profile',
+            responsesMemoryItemKey: true,
+            imageContextOwnerKey: 'u',
+          },
+        first,
+        {'role': 'assistant', 'content': 'hi'},
+        {
+          'role': 'user',
+          'content': 'later',
+          multimodalInternalRevisionIdKey: 'v',
+          imageContextOwnerKey: 'v',
+        },
+      ];
+      final log = RecentChatSummaries.forLog(messages, 'opening');
+      expect(log.length, messages.length + 1);
+      RecentChatSummaries.attach(
+        messages,
+        'opening',
+        separateMessage: separate,
+        contentBlock: !separate,
+      );
+      expect(first['content'], 'original');
+      expect(messages.last['content'], 'later');
+      expect('opening'.allMatches(jsonEncode(messages)), hasLength(1));
+      expect(
+        separate ? messages[1]['content'] : first[userMemoryTextKey],
+        contains('profile\nopening'),
+      );
+    }
+  });
+
   group('§12.10 conversation summary double gate', () {
     test('requires both switches', () {
       expect(
@@ -255,7 +701,7 @@ void main() {
         ),
       );
       final full = messages
-          .map((m) => 'User: ${m.content.substring(0, 2000)}…')
+          .map((m) => 'User: ${m.content.substring(0, 999)}…${'x' * 1000}')
           .join('\n\n');
       expect(
         MemoryPipelineService.buildConversationText(
@@ -320,10 +766,28 @@ void main() {
         final prompt = MemoryPipelineService.buildConversationText([
           message,
         ], MemoryPromptLang.en);
-        expect(prompt, 'User: $prefix…');
+        expect(prompt, 'User: ${'a' * 999}…${'b' * 1000}');
+        final parts = <String>[];
+        await chatRepository.readMemoryOrganizeWindow(
+          convo.id,
+          watermark: -1,
+          minAssistantTurns: 0,
+          firstWindowLimit: 20,
+          textPreviewLength: 2000,
+          addText: (_, text) {
+            parts.add(text);
+            return true;
+          },
+        );
+        expect('User: ${parts.single}', prompt);
         expect(
           await chatService.generateSummarySource(convo.id, start: 0, end: 1),
-          prefix,
+          allOf(
+            startsWith('user: "aaa'),
+            endsWith('bbb"'),
+            isNot(contains('private')),
+            isNot(contains('�')),
+          ),
         );
       },
     );
@@ -426,7 +890,7 @@ SELECT conversation_id, id, 0, 'text', id, 0, 0 FROM message_rows WHERE conversa
             watermark: watermark,
             minAssistantTurns: turns,
             firstWindowLimit: 20,
-            textPrefixLength: 2001,
+            textPreviewLength: 2000,
             addText: (role, text) {
               visited.add(text);
               return visited.length < limit;
@@ -496,7 +960,7 @@ SELECT conversation_id, id, 0, 'text', id, 0, 0 FROM message_rows WHERE conversa
             watermark: watermark,
             minAssistantTurns: minTurns,
             firstWindowLimit: cap,
-            textPrefixLength: 2001,
+            textPreviewLength: 2000,
             addText: (role, text) {
               contents.add(text);
               return true;
@@ -525,11 +989,22 @@ SELECT conversation_id, id, 0, 'text', id, 0, 0 FROM message_rows WHERE conversa
         expect(await window(-1, 3), isEmpty);
         expect(await window(-1, 2, cap: 1), ['u2']);
         expect(await window(2, 1), ['a1', 'u2']);
+        Future<String> source(int end) =>
+            chatService.generateSummarySource(convo.id, start: 0, end: end);
+        expect(
+          await source(5),
+          'user: "u"\nassistant: "a1"\nassistant: "b"\nuser: "u2"',
+        );
         await chatService.setSelectedVersion(convo.id, 'a', 0);
+        expect(
+          await source(5),
+          'user: "u"\nassistant: "a"\nassistant: "b"\nuser: "u2"',
+        );
         expect(await window(2, 1), isEmpty);
         expect(await window(0, 2), ['a', 'b', 'u2']);
         expect(await window(2, 0), ['u2']);
         await put('pending', 'assistant', 200, live: true);
+        expect(await source(6), isEmpty);
         expect(await window(0, 0), isNull);
       },
     );
@@ -760,6 +1235,114 @@ SELECT conversation_id, id, 0, 'text', id, 0, 0 FROM message_rows WHERE conversa
       expect(seen, isNot(contains(MemoryPrompts.gateZh.substring(0, 8))));
     });
   });
+
+  test(
+    'auto extraction deduplicates before classification and retries a broken decision',
+    () async {
+      await seedAssistant('a1');
+      final convo = await chatService.createConversation(
+        title: 'retry',
+        assistantId: 'a1',
+      );
+      var calls = 0;
+      Future<MemoryOrganizeResult> run() => pipeline.processWindow(
+        conversationId: convo.id,
+        assistant: assistant(mode: MemorySmartAddMode.perItem),
+        settings: settings,
+        watermark: -1,
+        window: sampleWindow(conversationId: convo.id, endOrder: 7),
+        llmCall: (_) async => switch (++calls) {
+          1 || 4 => '<gate><user_memory>true</user_memory></gate>',
+          2 || 5 =>
+            '<extracted><item type="voice">Use short answers</item><item type="voice">use  short answers</item></extracted>',
+          6 => '{"action":"NEW"}',
+          _ => 'bad json',
+        },
+      );
+      expect((await run()).advanced, isFalse);
+      expect(await memoryRepository.readAll(), isEmpty);
+      expect(calls, 3);
+      expect((await run()).advanced, isTrue);
+      expect(calls, 6);
+      expect(
+        (await memoryRepository.readAll()).single.content,
+        'Use short answers',
+      );
+    },
+  );
+
+  test(
+    'global profile excludes assistant facts and protects concurrent edits',
+    () async {
+      await seedAssistant('a1');
+      await memoryRepository.create(
+        scope: MemoryScope.assistant,
+        assistantId: 'a1',
+        type: MemoryType.identity,
+        content: 'private fact',
+        source: MemorySource.extracted,
+      );
+      await memoryRepository.create(
+        scope: MemoryScope.global,
+        type: MemoryType.identity,
+        content: 'shared fact',
+        source: MemorySource.extracted,
+      );
+      await memoryRepository.putProfileField(
+        'location',
+        'manual',
+        MemorySource.manual,
+      );
+      await memoryRepository.putProfileField(
+        'occupation',
+        'old',
+        MemorySource.distilled,
+      );
+      await memoryRepository.putProfileField(
+        'timezone',
+        'old',
+        MemorySource.distilled,
+      );
+      final ok = await pipeline.distiller.run(
+        lang: MemoryPromptLang.en,
+        llmCall: (prompt) async {
+          expect(prompt, contains('shared fact'));
+          expect(prompt, isNot(contains('private fact')));
+          await memoryRepository.putProfileField(
+            'preferred_name',
+            'chosen',
+            MemorySource.manual,
+          );
+          await memoryRepository.removeProfileField('timezone');
+          return jsonEncode({
+            'fields': [
+              for (final key in [
+                'location',
+                'preferred_name',
+                'timezone',
+                'occupation',
+                'pronouns',
+              ])
+                {'key': key, 'value': 'new'},
+            ],
+          });
+        },
+      );
+      expect(ok, isTrue);
+      expect(
+        {
+          for (final field in await chatRepository.readProfileFields())
+            field.key: field.value,
+        },
+        {
+          'location': 'manual',
+          'preferred_name': 'chosen',
+          'occupation': 'new',
+          'pronouns': 'new',
+        },
+      );
+    },
+  );
 
   group('Distiller parse malformed fails cleanly', () {
     test('bad distiller JSON does not throw and still advances', () async {

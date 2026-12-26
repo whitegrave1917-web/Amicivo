@@ -1771,12 +1771,34 @@ class MemoryEntryCard extends StatelessWidget {
                 style: const TextStyle(fontSize: 14, height: 1.35),
               ),
               const SizedBox(height: 6),
-              Text(
-                meta,
-                style: TextStyle(
-                  fontSize: 11.5,
-                  color: cs.onSurface.withValues(alpha: 0.55),
-                ),
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      meta,
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        color: cs.onSurface.withValues(alpha: 0.55),
+                      ),
+                    ),
+                  ),
+                  if (!selectable && entry.status == MemoryStatus.active)
+                    _IconAction(
+                      icon: entry.pinned
+                          ? Icons.push_pin
+                          : Icons.push_pin_outlined,
+                      color: entry.pinned ? cs.primary : cs.onSurfaceVariant,
+                      tooltip: entry.pinned
+                          ? l10n.sideDrawerMenuUnpin
+                          : l10n.sideDrawerMenuPin,
+                      onTap: () async {
+                        await context.read<MemoryProviderV2>().setPinned(
+                          entry.id,
+                          !entry.pinned,
+                        );
+                      },
+                    ),
+                ],
               ),
             ],
           ),

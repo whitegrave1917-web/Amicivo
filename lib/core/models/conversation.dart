@@ -41,6 +41,10 @@ class Conversation extends HiveObject {
   @HiveField(9)
   Map<String, int> versionSelections;
 
+  static const excludeSummaryKey = 'memory.excludeSummary';
+  bool get summaryExcluded => extras[excludeSummaryKey] == true;
+  String? get shareableSummary => summaryExcluded ? null : summary;
+
   // LLM-generated conversation summary
   @HiveField(10)
   String? summary;

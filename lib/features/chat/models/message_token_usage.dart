@@ -1,4 +1,5 @@
 import '../../../core/models/chat_message.dart';
+import '../../../core/models/input_cost.dart';
 import '../../../core/models/token_usage.dart';
 import '../../../core/providers/settings_provider.dart';
 import '../../../core/services/model_spec/model_spec_resolver.dart';
@@ -15,6 +16,7 @@ class MessageTokenUsage {
     required this.turn,
     this.last,
     this.requests,
+    this.inputCost,
     this.durationMs,
     this.firstResponseMs,
     this.firstTokenMs,
@@ -26,6 +28,7 @@ class MessageTokenUsage {
     : turn = message.tokenUsage,
       last = message.finishUsage,
       requests = message.requestCount,
+      inputCost = message.inputCost,
       durationMs = message.durationMs,
       firstResponseMs = message.firstResponseMs,
       firstTokenMs = message.firstTokenMs,
@@ -33,6 +36,7 @@ class MessageTokenUsage {
       modelId = message.modelId;
 
   final TokenUsage turn;
+  final InputCost? inputCost;
   final TokenUsage? last;
   final int? requests, durationMs, firstResponseMs, firstTokenMs;
   final String? providerId, modelId;

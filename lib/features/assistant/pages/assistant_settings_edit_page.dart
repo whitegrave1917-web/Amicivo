@@ -27,6 +27,7 @@ import '../widgets/assistant_reasoning_picker.dart';
 import '../../chat/widgets/reasoning_level_sheet.dart';
 import '../../../core/models/chat_message.dart';
 import '../../../core/models/conversation.dart';
+import '../../chat/widgets/conversation_summary_dialog.dart';
 import '../../../core/models/preset_message.dart';
 import '../../../core/models/quick_phrase.dart';
 import '../../../core/providers/assistant_provider.dart';

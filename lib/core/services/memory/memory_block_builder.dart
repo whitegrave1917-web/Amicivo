@@ -47,7 +47,11 @@ abstract final class MemoryBlockBuilder {
             return a.id.compareTo(b.id);
           });
         if (selected.length > maxItems) {
-          selected = selected.sublist(0, maxItems);
+          // The legacy per-type cap applies to automatic entries only.
+          selected = [
+            ...selected.where((e) => e.pinned),
+            ...selected.where((e) => !e.pinned).take(maxItems),
+          ];
         }
       }
 
@@ -59,7 +63,7 @@ abstract final class MemoryBlockBuilder {
         return a.id.compareTo(b.id);
       });
 
-      if (summary) {
+      if (summary && selected.length < total) {
         out.writeln(
           '<user_memory type="${MemoryEntry.typeToString(type)}" mode="summary" total="$total" shown="${selected.length}">',
         );
@@ -74,7 +78,7 @@ abstract final class MemoryBlockBuilder {
         );
       }
 
-      if (summary) {
+      if (summary && selected.length < total) {
         out.writeln(MemoryPrompts.moreHintFor(lang));
       }
       out.writeln('</user_memory>');
@@ -179,8 +183,12 @@ abstract final class MemoryBlockBuilder {
     if (payload.startsWith('\n', cursor)) cursor++;
 
     final profile = _consumeProfileBlock(payload, cursor);
-    if (profile == null) return null;
-    cursor = profile;
+    // Core selection can emit just the profile or just the four memory
+    // sections. Only the exact blank-line separator ends a profile alone.
+    if (profile != null) {
+      cursor = profile;
+      if (payload.startsWith('\n', cursor)) return cursor + 1;
+    }
 
     for (final type in _typeOrder) {
       final next = _consumeMemoryBlock(payload, cursor, type);

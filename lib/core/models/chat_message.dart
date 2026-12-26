@@ -4,6 +4,7 @@ import 'package:uuid/uuid.dart';
 import '../../utils/utf16_safe_cut.dart';
 import 'message_part.dart';
 import 'message_part_snapshot.dart';
+import 'input_cost.dart';
 import 'token_usage.dart';
 import 'quote_ref.dart';
 import '../database/generation_run.dart';
@@ -169,6 +170,7 @@ class ChatMessage extends HiveObject {
 
   /// Model requests dispatched for this reply. Older messages have no count.
   final int? requestCount;
+  final InputCost? inputCost;
 
   TokenUsage get tokenUsage => TokenUsage(
     promptTokens: promptTokens,
@@ -209,6 +211,7 @@ class ChatMessage extends HiveObject {
     this.cacheWriteTokens,
     this.finishUsage,
     this.requestCount,
+    this.inputCost,
   }) : quotes = List.unmodifiable(quotes),
        _parts = parts is MessagePartSnapshot
            ? parts
@@ -373,6 +376,7 @@ class ChatMessage extends HiveObject {
     TokenUsage? finishUsage,
     bool clearFinishUsage = false,
     int? requestCount,
+    InputCost? inputCost,
   }) {
     final List<MessagePart>? nextParts;
     if (parts != null) {
@@ -412,6 +416,7 @@ class ChatMessage extends HiveObject {
         cacheWriteTokens: cacheWriteTokens ?? this.cacheWriteTokens,
         finishUsage: clearFinishUsage ? null : finishUsage ?? this.finishUsage,
         requestCount: requestCount ?? this.requestCount,
+        inputCost: inputCost ?? this.inputCost,
       )
       .._storageOrder = (id == null || id == this.id) ? _storageOrder : null
       .._generationState = (id == null || id == this.id)
@@ -459,6 +464,7 @@ class ChatMessage extends HiveObject {
       'cacheWriteTokens': cacheWriteTokens,
       if (finishUsage != null) 'finishUsage': finishUsage!.toJson(),
       if (requestCount != null) 'requestCount': requestCount,
+      if (inputCost != null) 'inputCost': inputCost!.toJson(),
     };
   }
 
@@ -521,6 +527,7 @@ class ChatMessage extends HiveObject {
       reasoningTokens: json['reasoningTokens'] as int?,
       cacheWriteTokens: json['cacheWriteTokens'] as int?,
       requestCount: json['requestCount'] as int?,
+      inputCost: InputCost.read(json['inputCost']),
       finishUsage: json['finishUsage'] is Map
           ? TokenUsage.fromJson(
               Map<String, dynamic>.from(json['finishUsage'] as Map),

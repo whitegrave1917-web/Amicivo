@@ -939,6 +939,136 @@ void main() {
         modelId: 'opaque',
       );
 
+  for (final kind in [
+    ProviderKind.claude,
+    ProviderKind.google,
+    ProviderKind.openai,
+  ]) {
+    testWidgets(
+      'replay recall at original revision across sends and retries ($kind)',
+      (tester) async {
+        await mount(tester);
+        await tester.runAsync(() async {
+          await settings.setProviderConfig(
+            'Test',
+            ProviderConfig(
+              id: 'Test',
+              name: 'Test',
+              providerType: kind,
+              apiKey: 'test',
+              baseUrl: 'https://example.test',
+              enabled: true,
+              models: const ['opaque'],
+            ),
+          );
+          await settings.setMemoryRecallMode(MemoryRecallMode.fast);
+          final assistant = assistants
+              .getById('assistant')!
+              .copyWith(injectCoreMemory: false);
+          await assistants.updateAssistant(assistant);
+          await putMemory('m1', 'blueberry first fact');
+          await putMemory('m2', 'apricot second fact');
+          await seedUser('blueberry');
+          Future<PreparedGeneration> send(
+            String? id, {
+            List<ChatMessage>? window,
+          }) => generation().prepareApiMessagesWithInjections(
+            messages: window ?? chat.storedMessages,
+            versionSelections: {},
+            currentConversation: chat.getConversation('one'),
+            settings: settings,
+            assistant: assistant,
+            assistantId: 'assistant',
+            providerKey: 'Test',
+            modelId: 'opaque',
+            processingMessageId: 'reply',
+            recallUserMessageId: id,
+          );
+          final first = await send('user');
+          expect(first.memoryRecall?.text, contains('blueberry first fact'));
+          expect(
+            first.memoryRecall?.text,
+            isNot(contains('apricot second fact')),
+          );
+          for (final (id, role, text) in [
+            ('a', 'assistant', 'okay'),
+            ('u2', 'user', 'blueberry apricot'),
+          ]) {
+            final msg = ChatMessage(
+              id: id,
+              conversationId: 'one',
+              role: role,
+              content: text,
+            );
+            await repository.putMessage(msg);
+            chat.storedMessages.add(msg);
+          }
+          final second = await send('u2');
+          expect(second.memoryRecall?.text, contains('apricot second fact'));
+          expect(
+            second.memoryRecall?.text,
+            isNot(contains('blueberry first fact')),
+          );
+          final data = jsonEncode(second.apiMessages);
+          expect('blueberry first fact'.allMatches(data), hasLength(1));
+          expect(
+            data.indexOf('blueberry first fact'),
+            lessThan(data.indexOf('okay')),
+          );
+          expect(
+            data.indexOf('apricot second fact'),
+            greaterThan(data.indexOf('okay')),
+          );
+          expect(
+            second.apiMessages
+                .where((m) => m['role'] == 'user')
+                .take(
+                  first.apiMessages.where((m) => m['role'] == 'user').length,
+                )
+                .toList(),
+            first.apiMessages.where((m) => m['role'] == 'user').toList(),
+          );
+          expect((await repository.getMessage('user'))!.content, 'blueberry');
+          expect(
+            (await repository.getMessagePrompt('user'))?.payload ?? '',
+            isNot(contains('memory_recall')),
+          );
+          expect((await send(null)).apiMessages, second.apiMessages);
+          expect((await send('u2')).apiMessages, second.apiMessages);
+          expect(
+            jsonEncode((await preview(generation())).apiMessages),
+            contains('blueberry first fact'),
+          );
+          final cropped = await send(null, window: [chat.storedMessages.last]);
+          expect(
+            jsonEncode(cropped.apiMessages),
+            isNot(contains('blueberry first fact')),
+          );
+          await settings.setMemoryRecallMode(MemoryRecallMode.off);
+          expect(
+            jsonEncode(
+              (await send(
+                null,
+              )).apiMessages.where((m) => m['role'] == 'user').toList(),
+            ),
+            isNot(contains('<memory_recall>')),
+          );
+          await settings.setMemoryRecallMode(MemoryRecallMode.fast);
+          await putMemory('m1', 'blueberry first fact corrected');
+          final changed = jsonEncode((await send(null)).apiMessages);
+          expect(changed, isNot(contains('blueberry first fact')));
+          expect(changed, contains('apricot second fact'));
+          await putMemory('m2', 'apricot second fact', status: 'archived');
+          expect(
+            jsonEncode((await send(null)).apiMessages),
+            isNot(contains('apricot second fact')),
+          );
+        });
+        expect(tester.takeException(), isNull);
+      },
+    );
+  }
+
   testWidgets('image exclusion replaces OCR without freezing the result', (
     tester,
   ) async {

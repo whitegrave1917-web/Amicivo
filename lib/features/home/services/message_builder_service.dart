@@ -240,7 +240,7 @@ class MessageBuilderService {
       modelId,
       conversation: promptConversation,
     );
-    if (conversation?.summary?.trim().isNotEmpty == true &&
+    if (conversation?.shareableSummary?.trim().isNotEmpty == true &&
         conversation!.truncateIndex < 0 &&
         chatService
             .contextOperationsFor(conversation.id)
@@ -1496,13 +1496,20 @@ class MessageBuilderService {
       // Reuse the frozen text and replace only its OCR for filtered requests.
       final existing = frozenPrompts[revisionId];
       if (existing != null) {
+        final frozenPayload = existing.carriesMemorySnapshot
+            ? _collapseRepeatedSnapshot(
+                existing.payload,
+                parsedUser.text,
+                assistant?.messageTemplate,
+              )
+            : existing.payload;
         var sendPayload = _legacyAwareFrozenPayload(
-          payload: existing.payload,
+          payload: frozenPayload,
           carriesMemorySnapshot: existing.carriesMemorySnapshot,
           settings: settings,
         );
         var carriesSnapshot =
-            existing.carriesMemorySnapshot && sendPayload == existing.payload;
+            existing.carriesMemorySnapshot && sendPayload == frozenPayload;
         // An exclusion is reversible, so the row keeps the text that was sent
         // and only the request drops the excluded picture's OCR: the frozen
         // block is rewritten with what the remaining images describe today.
@@ -1759,10 +1766,8 @@ class MessageBuilderService {
     // read and nothing to strip.
     if (lastUserIdx < 0) return MemorySnapshotPlan.none;
 
-    // Walk the request rather than the row map: the same state has to resolve to
-    // the same carrier on every turn, and the row map has no order of its own.
-    // "Last in request order" is the tie-break, because that is the position
-    // whose rewrite costs the least if the snapshot ever has to move.
+    // Walk in request order so duplicate snapshots from older builds keep
+    // their first visible occurrence without rewriting the frozen rows.
     final carriers = <MemoryCarrier>[];
     final seen = <String>{};
     for (final message in apiMessages) {
@@ -1992,6 +1997,28 @@ class MessageBuilderService {
     return buf.toString();
   }
 
+  // Older clients could prepend an identical snapshot on every regeneration.
+  // Repair only the outgoing copy. Never search or replace within user text.
+  String _collapseRepeatedSnapshot(
+    String payload,
+    String userText,
+    String? template,
+  ) {
+    final end = MemoryBlockBuilder.endOfInjectedPrefix(payload);
+    if (end == null || end * 2 > payload.length) return payload;
+    final prefix = payload.substring(0, end);
+    if (!payload.startsWith(prefix, end) ||
+        userText.contains(prefix.trimRight()) ||
+        (template?.contains(prefix.trimRight()) ?? false)) {
+      return payload;
+    }
+    var cursor = end;
+    while (payload.startsWith(prefix, cursor)) {
+      cursor += end;
+    }
+    return prefix + payload.substring(cursor);
+  }
+
   /// Drop a v2 snapshot that was frozen into history while the new memory
   /// system was on. The stored freeze row is left intact, so switching the new
   /// system back on finds the snapshot where it left it.
@@ -2160,7 +2187,7 @@ class MessageBuilderService {
           currentConversationId ?? chatService.currentConversationId;
       final relevantChats = chats
           .where((c) => c.assistantId == assistant.id && c.id != excludeId)
-          .where((c) => c.title.trim().isNotEmpty)
+          .where((c) => !c.summaryExcluded && c.title.trim().isNotEmpty)
           .take(10)
           .toList();
       if (relevantChats.isNotEmpty) {

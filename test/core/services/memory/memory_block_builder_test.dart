@@ -520,6 +520,41 @@ void main() {
   });
 
   group('splitInjectedPrefix', () {
+    test('optional profile and core blocks preserve exact user boundaries', () {
+      for (final lang in [MemoryPromptLang.zh, MemoryPromptLang.en]) {
+        final memory = MemoryBlockBuilder.buildMemoryBlock(
+          visible: const [],
+          totalByType: const {},
+          lang: lang,
+          maxItems: 10,
+        );
+        for (final (profile, block) in [
+          ('<user_profile/>\n', ''),
+          ('', memory),
+          ('<user_profile/>\n', memory),
+        ]) {
+          final prefix = MemoryBlockBuilder.buildFullSnapshotPrefix(
+            profile,
+            block,
+            lang,
+          );
+          const body = '\n<user_memory type="identity"/>\nhello';
+          final split = MemoryBlockBuilder.splitInjectedPrefix('$prefix$body');
+          expect(split?.prefix, prefix);
+          expect(split?.rest, body);
+        }
+        final partial = MemoryBlockBuilder.buildFullSnapshotPrefix(
+          '<user_profile/>\n',
+          '<user_memory type="identity"/>\n',
+          lang,
+        );
+        expect(
+          MemoryBlockBuilder.splitInjectedPrefix('${partial}body'),
+          isNull,
+        );
+      }
+    });
+
     test('splits a full snapshot from the user turn', () {
       final prefix = MemoryBlockBuilder.buildFullSnapshotPrefix(
         MemoryBlockBuilder.buildProfileBlock(

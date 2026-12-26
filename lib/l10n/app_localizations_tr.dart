@@ -13175,6 +13175,10 @@ class AppLocalizationsTr extends AppLocalizations {
       'Önce ChatGPT güvenlik ayarlarınızda veya çalışma alanı izinlerinizde cihaz koduyla girişi etkinleştirin.';
 
   @override
+  String get oauthBrowserClosed =>
+      'Yetkilendirme tamamlanmadan tarayıcı kapandı. Cihaz koduyla giriş yapabilirsiniz.';
+
+  @override
   String get oauthDeviceLogin => 'Cihaz kodu kullan';
 
   @override

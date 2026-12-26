@@ -32,6 +32,18 @@ void main() {
           addTearDown(settings.dispose);
           await settings.loaded;
           expect(settings.memoryRouterSelection, isNull);
+          expect(settings.memoryRecallMode, MemoryRecallMode.off);
+          expect(settings.quickThreshold, .65);
+          await settings.setQuickThreshold(.55);
+          await settings.setMemoryRouterSelection((
+            provider: 'previous',
+            model: 'router',
+          ));
+          final migrated = SettingsProvider(storage.preferences);
+          addTearDown(migrated.dispose);
+          await migrated.loaded;
+          expect(migrated.memoryRecallMode, MemoryRecallMode.fast);
+          await settings.setMemoryRecallMode(MemoryRecallMode.fast);
           expect(settings.memoryRouterTimeoutSeconds, 15);
           await settings.setMemoryRouterTimeoutSeconds(1);
           expect(settings.memoryRouterTimeoutSeconds, 5);
@@ -47,6 +59,9 @@ void main() {
           final reloaded = SettingsProvider(storage.preferences);
           addTearDown(reloaded.dispose);
           await reloaded.loaded;
+          expect(reloaded.memoryRecallMode, MemoryRecallMode.fast);
+          expect(reloaded.quickThreshold, .55);
+          await settings.setMemoryRecallMode(MemoryRecallMode.smart);
           expect(reloaded.memoryRouterTimeoutSeconds, 23);
           expect(reloaded.memoryModelId, 'organizer');
           expect(reloaded.memoryRouterSelection, (
@@ -110,6 +125,41 @@ void main() {
           await tester.ensureVisible(router);
           expect(router, findsOneWidget);
           expect(find.textContaining('router-test-model'), findsOneWidget);
+          final picker = find.byType(DropdownButton<MemoryRecallMode>);
+          await tester.ensureVisible(picker);
+          await tester.pumpAndSettle();
+          await tester.tap(picker);
+          await tester.pumpAndSettle();
+          await tester.tap(find.text(desktop ? 'Quick recall' : '快速召回').last);
+          await tester.pumpAndSettle();
+          expect(settings.memoryRecallMode, MemoryRecallMode.fast);
+          expect(settings.memoryRouterSelection?.model, 'router-test-model');
+          expect(router, findsNothing);
+          final cutoff = find.byKey(const ValueKey('quick-threshold'));
+          await tester.ensureVisible(cutoff);
+          await tester.pumpAndSettle();
+          expect(find.byType(DropdownButton<double>), findsNothing);
+          Future<void> enter(String text) async {
+            await tester.enterText(cutoff, text);
+            await tester.testTextInput.receiveAction(TextInputAction.done);
+            await tester.pumpAndSettle();
+          }
+
+          await enter('0.63');
+          expect(settings.quickThreshold, .63);
+          await enter('1.5');
+          expect(settings.quickThreshold, .63);
+          await enter('0,57');
+          expect(settings.quickThreshold, .57);
+          final slider = find.byKey(const ValueKey('quick-threshold-slider'));
+          expect(tester.widget<Slider>(slider).divisions, 100);
+          await tester.tap(slider);
+          await tester.pumpAndSettle();
+          expect(settings.quickThreshold, .50);
+          await tester.tap(find.byTooltip(l10n.hotkeysResetDefault));
+          await tester.pumpAndSettle();
+          expect(settings.quickThreshold, .65);
+          expect(tester.widget<TextField>(cutoff).controller!.text, '0.65');
           final limit = find.text(l10n.memorySettingsInjectionMaxItemsTitle);
           await tester.ensureVisible(limit);
           await tester.pumpAndSettle();
@@ -128,7 +178,15 @@ void main() {
                 widget is IosSwitch &&
                 widget.semanticLabel == l10n.legacyMemoryModeTitle,
           );
-          await tester.scrollUntilVisible(legacyMode, -300);
+          await tester.scrollUntilVisible(
+            legacyMode,
+            -300,
+            scrollable: find.byWidgetPredicate(
+              (widget) =>
+                  widget is Scrollable &&
+                  widget.axisDirection == AxisDirection.down,
+            ),
+          );
           await tester.pumpAndSettle();
           await tester.tap(legacyMode);
           await tester.pumpAndSettle();

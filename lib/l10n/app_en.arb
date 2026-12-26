@@ -6401,6 +6401,7 @@
   "oauthCopyCode": "Copy code",
   "oauthCodeHint": "Enter this code on the authorization page",
   "oauthDeviceHint": "Enable device code login in your ChatGPT security settings or workspace permissions first.",
+  "oauthBrowserClosed": "Browser closed before authorization completed. You can use a device code on this phone.",
   "oauthDeviceLogin": "Use device code",
   "oauthDetails": "View account details",
   "oauthConnectAnother": "Connect another account",

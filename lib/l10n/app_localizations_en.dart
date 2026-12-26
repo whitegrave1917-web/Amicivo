@@ -13091,6 +13091,10 @@ class AppLocalizationsEn extends AppLocalizations {
       'Enable device code login in your ChatGPT security settings or workspace permissions first.';
 
   @override
+  String get oauthBrowserClosed =>
+      'Browser closed before authorization completed. You can use a device code on this phone.';
+
+  @override
   String get oauthDeviceLogin => 'Use device code';
 
   @override

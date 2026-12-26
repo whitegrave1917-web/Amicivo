@@ -20,6 +20,14 @@ class MemorySearchLimits {
 
 class MemoryRetrieverConfig {
   const MemoryRetrieverConfig({
+    this.fast = const MemorySearchLimits(
+      maxQueries: 1,
+      memoryCandidates: 10,
+      historyCandidates: 0,
+      maxResults: 5,
+      tokenBudget: 500,
+    ),
+    this.fastTimeout = const Duration(seconds: 2),
     this.light = const MemorySearchLimits(
       maxQueries: 1,
       memoryCandidates: 8,
@@ -35,6 +43,7 @@ class MemoryRetrieverConfig {
       tokenBudget: 1600,
     ),
     this.embeddingThreshold = 0.8,
+    this.quickThreshold = defaultQuickThreshold,
     this.toolSearch = const MemorySearchLimits(
       maxQueries: 1,
       memoryCandidates: 24,
@@ -48,12 +57,15 @@ class MemoryRetrieverConfig {
     this.vectorCapacity = 2000,
     this.embeddingTimeout = const Duration(seconds: 4),
     this.indexInterval = const Duration(minutes: 1),
-  }) : assert(embeddingThreshold >= 0 && embeddingThreshold <= 1),
+  }) : assert(quickThreshold >= 0 && quickThreshold <= 1),
+       assert(embeddingThreshold >= 0 && embeddingThreshold <= 1),
        assert(minSearchConfidence >= 0 && minSearchConfidence <= 1),
        assert(maxTokensPerResult > 0),
        assert(embeddingBatchSize > 0),
        assert(vectorCapacity > 0);
 
+  final MemorySearchLimits fast;
+  final Duration fastTimeout;
   final MemorySearchLimits light;
   final MemorySearchLimits search;
   final MemorySearchLimits toolSearch;
@@ -66,6 +78,8 @@ class MemoryRetrieverConfig {
     tokenBudget: toolSearch.tokenBudget,
   );
 
+  static const defaultQuickThreshold = 0.65;
+  final double quickThreshold;
   final double embeddingThreshold;
   final double minSearchConfidence;
   final int maxTokensPerResult;

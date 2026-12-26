@@ -395,7 +395,17 @@ class _MemoryEntriesContentState extends State<MemoryEntriesContent> {
     final cs = Theme.of(context).colorScheme;
     final mp = context.watch<MemoryProviderV2>();
     final ap = context.watch<AssistantProvider>();
-    final source = _searchResults ?? mp.entries;
+    final results = _searchResults;
+    var source = mp.entries;
+    if (results != null) {
+      // Use live pin state without discarding the search ranking.
+      final byId = {for (final e in source) e.id: e};
+      final matches = results.map((e) => byId[e.id] ?? e);
+      source = [
+        ...matches.where((e) => e.pinned),
+        ...matches.where((e) => !e.pinned),
+      ];
+    }
     final filtered = _filtered(source);
     final active = filtered
         .where((e) => e.status == MemoryStatus.active)

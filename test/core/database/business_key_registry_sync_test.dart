@@ -51,6 +51,8 @@ void main() {
       'image_model_v1',
       'instruction_injections_active_ids_by_assistant_v1',
       'mcp_presentation_v1',
+      'memory_digest_prompts_en_v1',
+      'memory_digest_prompts_zh_v1',
       'memory_extract_prompt_en_v1',
       'memory_extract_prompt_zh_v1',
       'memory_gate_prompt_en_v1',
@@ -67,6 +69,7 @@ void main() {
       'memory_profile_distill_prompt_en_v1',
       'memory_profile_distill_prompt_zh_v1',
       'memory_prompt_lang_v1',
+      'memory_recall_mode_v1',
       'memory_router_model_v1',
       'memory_router_prompt_en_v1',
       'memory_router_prompt_zh_v1',
@@ -339,7 +342,13 @@ void main() {
     //   field, so the scan sees a field read rather than a literal; the two keys
     //   it is built with, `display_use_legacy_details_block_style_v1` and
     //   `display_chat_math_font_v1`, are rows too.
+    // The pet prompt setter interpolates the action name. Verify every
+    // dynamic key explicitly in addition to pinning the expression below.
+    for (final action in ['ask', 'explain', 'translate']) {
+      expect(rules['borzoi_${action}_v1']?.policy, KeyPolicy.deviceLocal);
+    }
     expect(unresolved.toList()..sort(), <String>[
+      r"'borzoi_${mode.name}_v1' (lib/core/providers/settings_provider.dart)",
       '_groupingKey (lib/core/services/world_book_store.dart)',
       'key (lib/core/providers/backup_reminder_provider.dart)',
       'key (lib/main.dart)',

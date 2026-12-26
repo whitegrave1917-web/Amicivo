@@ -451,6 +451,8 @@ abstract class ProviderOAuthAdapter {
 }
 
 class ChatGptOAuthAdapter extends ProviderOAuthAdapter {
+  static const loginExchangeTimeout = Duration(seconds: 60);
+
   ChatGptOAuthAdapter({this.clientVersion = defaultCodexClientVersion});
 
   final String clientVersion;
@@ -632,7 +634,7 @@ class ChatGptOAuthAdapter extends ProviderOAuthAdapter {
         'code_verifier': verifier,
         'redirect_uri': redirect,
       },
-      timeout: tokenRequestTimeout,
+      timeout: loginExchangeTimeout,
     );
     if (!result.ok) {
       throw _requestFailure(result, null, secrets: [code, verifier]);

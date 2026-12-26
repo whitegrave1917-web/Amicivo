@@ -241,6 +241,10 @@ class _TokenDetailPopupState extends State<TokenDetailPopup> {
                     format: number,
                     parts: u.reasoningTokens > 0 ? output : const [],
                   ),
+                if (data.inputCost != null && data.inputCost!.total > 0) ...[
+                  divider,
+                  _InputDetails(data),
+                ],
                 if (timing.isNotEmpty) divider,
                 for (final (label, value) in timing)
                   _UsageRow(label: label, value: value),
@@ -344,6 +348,156 @@ class _Breakdown extends StatelessWidget {
           ],
         ],
       ),
+    );
+  }
+}
+
+class _InputDetails extends StatefulWidget {
+  const _InputDetails(this.data);
+  final MessageTokenUsage data;
+  @override
+  State<_InputDetails> createState() => _InputDetailsState();
+}
+
+class _InputDetailsState extends State<_InputDetails> {
+  bool open = false, toolsOpen = false;
+  @override
+  Widget build(BuildContext context) {
+    final data = widget.data;
+    final cost = data.inputCost!;
+    final locale = AppLocalizations.of(context)!.localeName;
+    final zh = locale.startsWith('zh');
+    final format = NumberFormat.decimalPattern(locale);
+    final colors = Theme.of(context).colorScheme;
+    final labels = {
+      'system': zh ? '系统提示' : 'System prompt',
+      'injections': zh ? '附加指令' : 'Instructions',
+      'rules': zh ? '记忆规则' : 'Memory rules',
+      'memory': zh ? '记忆与摘要' : 'Memory & summaries',
+      'bookSystem': zh ? '世界书 · 系统' : 'World book · system',
+      'bookUser': zh ? '世界书 · 用户' : 'World book · user',
+      'bookAssistant': zh ? '世界书 · 助手' : 'World book · assistant',
+      'history': zh ? '历史与工具结果' : 'History & results',
+      'user': zh ? '当前输入' : 'Current input',
+      'images': zh ? '图片' : 'Images',
+      'skills': zh ? '技能' : 'Skills',
+      'workspace': zh ? '工作区' : 'Workspace',
+      'search': zh ? '搜索提示' : 'Search prompt',
+      'tools': zh ? '工具定义' : 'Tool definitions',
+      'mcp': zh ? 'MCP 工具' : 'MCP tools',
+    };
+    final single = data.requests == 1;
+    final reported = data.turn.promptTokens;
+    final delta = reported - cost.total;
+    final entries = cost.parts.entries.toList()
+      ..sort((a, b) => b.value.compareTo(a.value));
+    final tools = cost.tools.entries.toList()
+      ..sort((a, b) => b.value.compareTo(a.value));
+    Widget toggle(
+      String label,
+      String value,
+      bool expanded,
+      VoidCallback tap,
+    ) => Semantics(
+      button: true,
+      expanded: expanded,
+      child: InkWell(
+        onTap: tap,
+        borderRadius: BorderRadius.circular(6),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 9),
+          child: Row(
+            children: [
+              Expanded(
+                child: Text(
+                  label,
+                  style: TextStyle(
+                    color: colors.primary,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+              Text(value),
+              const SizedBox(width: 4),
+              Icon(
+                expanded ? Icons.expand_less : Icons.expand_more,
+                size: 17,
+                color: colors.primary,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        toggle(
+          single
+              ? (zh ? '输入构成估算' : 'Estimated input')
+              : (zh ? '首个请求 · 输入估算' : 'First request estimate'),
+          format.format(cost.total),
+          open,
+          () => setState(() => open = !open),
+        ),
+        if (open) ...[
+          ClipRRect(
+            borderRadius: BorderRadius.circular(4),
+            child: Row(
+              children: [
+                for (final (index, e) in entries.indexed)
+                  Expanded(
+                    flex: e.value,
+                    child: ColoredBox(
+                      color: colors.primary.withValues(
+                        alpha: 0.95 - 0.68 * index / entries.length,
+                      ),
+                      child: const SizedBox(height: 6),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 6),
+          for (final (index, e) in entries.indexed)
+            _UsageRow(
+              label: labels[e.key] ?? e.key,
+              value: format.format(e.value),
+              percent: '${(e.value * 100 / cost.total).toStringAsFixed(1)}%',
+              color: colors.primary.withValues(
+                alpha: 0.95 - 0.68 * index / entries.length,
+              ),
+            ),
+          if (single && reported > 0)
+            _UsageRow(
+              label: zh ? '报告输入 − 估算' : 'Reported − estimated',
+              value: '${delta > 0 ? "+" : ""}${format.format(delta)}',
+              heading: true,
+            ),
+          if (tools.isNotEmpty) ...[
+            toggle(
+              zh ? '逐项工具估算' : 'Estimates by tool',
+              format.format(tools.length),
+              toolsOpen,
+              () => setState(() => toolsOpen = !toolsOpen),
+            ),
+            if (toolsOpen)
+              for (final e in tools)
+                _UsageRow(label: e.key, value: format.format(e.value)),
+          ],
+          Text(
+            single
+                ? (zh
+                      ? '按客户端组装内容估算，分词和协议转换会产生差异。'
+                      : 'Estimated before provider formatting. Tokenization and formatting can differ.')
+                : (zh
+                      ? '仅估算首个请求，不含后续工具续跑。'
+                      : 'First request only, excluding follow-ups.'),
+            style: TextStyle(fontSize: 11, color: colors.onSurfaceVariant),
+          ),
+          const SizedBox(height: 6),
+        ],
+      ],
     );
   }
 }

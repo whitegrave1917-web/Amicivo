@@ -131,9 +131,69 @@ void main() {
     }
   });
 
+  test(
+    'normalizes only a single wrapped object and verifies prompt examples',
+    () async {
+      var calls = 0;
+      final route = await MemoryRouter(
+        model: (prompt, _, _) async {
+          calls++;
+          final examples = prompt
+              .split('\n')
+              .where((s) => s.startsWith('{'))
+              .map((s) => MemoryRoute.parse(s, _allowed).decision);
+          expect(examples.toSet(), MemoryRouteDecision.values.toSet());
+          final body = jsonEncode({
+            ..._search,
+            'confidence': '0.9',
+            'decision': ' search ',
+            'scope': 'VISIBLE',
+            'targets': ['CONVERSATION_HISTORY'],
+            'queries': ['abc', ' abc ', 'xyz'],
+          });
+          return '```JSON\n$body\n```';
+        },
+      ).route(currentMessage: 'test', allowedTargets: _allowed);
+      expect(calls, 1);
+      expect(route.queries, ['abc', 'xyz']);
+      expect(route.confidence, 0.9);
+      expect(route.decision, MemoryRouteDecision.search);
+    },
+  );
+
+  test(
+    'safe failure codes distinguish syntax, fields and permissions',
+    () async {
+      for (final (body, code) in [
+        (' ', 'empty'),
+        ('secret', 'invalidJson'),
+        ('{}', 'missingField'),
+        ('[]', 'notObject'),
+        (jsonEncode({..._search, 'scope': 'global'}), 'scope'),
+        (
+          jsonEncode({
+            ..._search,
+            'targets': ['PROJECT_MEMORY'],
+          }),
+          'forbiddenTarget',
+        ),
+        (jsonEncode({..._search, 'decision': 'skip'}), 'inconsistentPlan'),
+        (jsonEncode({..._search, 'reason': ''}), 'reason'),
+        (jsonEncode({..._search, 'confidence': '1.2'}), 'confidence'),
+        (jsonEncode({..._search, 'secret': true}), 'extraField'),
+      ]) {
+        final route = await MemoryRouter(
+          model: (_, _, _) async => body,
+        ).route(currentMessage: 'test', allowedTargets: _allowed);
+        expect(route.outputIssue?.name, code);
+        expect(route.shouldRetrieve, false);
+      }
+    },
+  );
+
   for (final invalid in [
     'Here is JSON: ${jsonEncode(_search)}',
-    jsonEncode({..._search, 'confidence': '0.9'}),
+    jsonEncode({..._search, 'confidence': '90%'}),
     jsonEncode({..._search, 'confidence': 1.1}),
     jsonEncode({
       ..._search,

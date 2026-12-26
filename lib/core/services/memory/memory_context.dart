@@ -131,7 +131,10 @@ MemorySnapshotPlan planMemorySnapshot({
   };
   String? live;
   for (final carrier in carriers) {
-    if (carrier.prefix == wanted) live = carrier.revisionId;
+    if (carrier.prefix == wanted) {
+      live = carrier.revisionId;
+      break;
+    }
   }
   if (live != null) {
     return MemorySnapshotPlan(

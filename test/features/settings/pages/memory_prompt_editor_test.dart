@@ -4,6 +4,7 @@ import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:Cuplivo/core/providers/settings_provider.dart';
+import 'package:Cuplivo/core/services/memory/digest_prompts.dart';
 import 'package:Cuplivo/core/services/memory/memory_prompts.dart';
 import 'package:Cuplivo/features/settings/pages/memory_settings_page.dart';
 import 'package:Cuplivo/shared/widgets/tip_icon.dart';
@@ -101,6 +102,81 @@ void main() {
     expect(field.controller!.text, MemoryPrompts.rulesEn);
   });
 
+  testWidgets(
+    'digest editors persist individual language overrides and reset',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final harness = await createBusinessTestHarness();
+      final settings = SettingsProvider(harness.preferences);
+      await settings.loaded;
+      await settings.setMemoryPromptLang('zh');
+      await tester.pumpWidget(_wrap(settings, locale: const Locale('zh')));
+      final l10n = await AppLocalizations.delegate.load(const Locale('zh'));
+      for (final (part, title) in [
+        (DigestPart.research, '查阅原文'),
+        (DigestPart.write, '起草'),
+        (DigestPart.review, '复核'),
+        (DigestPart.rules, '共同规则'),
+      ]) {
+        await _openRulesEditor(tester, '重点摘要 · $title');
+        final field = find.byType(TextField);
+        expect(
+          tester.widget<TextField>(field).controller!.text,
+          part.defaultText(MemoryPromptLang.zh),
+        );
+        await tester.enterText(field, '自定义$title');
+        await tester.tap(find.byTooltip(l10n.memoryPromptEditSave));
+        await tester.pumpAndSettle();
+      }
+      final restored = SettingsProvider(harness.preferences);
+      await restored.loaded;
+      expect(restored.digestPrompts(MemoryPromptLang.zh).values, [
+        '自定义查阅原文',
+        '自定义起草',
+        '自定义复核',
+        '自定义共同规则',
+      ]);
+      expect(
+        restored.digestPrompts(MemoryPromptLang.en)[DigestPart.review],
+        DigestPrompts.reviewEn,
+      );
+      await restored.setDigestPrompt(
+        MemoryPromptLang.zh,
+        DigestPart.review,
+        ' ',
+      );
+      expect(
+        restored.digestPrompts(MemoryPromptLang.zh)[DigestPart.review],
+        DigestPrompts.review,
+      );
+      expect(
+        restored.digestPrompts(MemoryPromptLang.zh)[DigestPart.write],
+        '自定义起草',
+      );
+    },
+  );
+  testWidgets('single chat summary editor shares the default model setting', (
+    tester,
+  ) async {
+    final settings = await _createSettings();
+    await settings.setMemoryPromptLang('zh');
+    await tester.pumpWidget(_wrap(settings, locale: const Locale('zh')));
+    final l10n = await AppLocalizations.delegate.load(const Locale('zh'));
+    await _openRulesEditor(tester, '会话摘要');
+    final field = find.byType(TextField);
+    expect(
+      tester.widget<TextField>(field).controller!.text,
+      contains('[KEEP]'),
+    );
+    await tester.enterText(field, '自定义 {previous_summary} {messages}');
+    await tester.tap(find.byTooltip(l10n.memoryPromptEditSave));
+    await tester.pumpAndSettle();
+    expect(settings.summaryPrompt, '自定义 {previous_summary} {messages}');
+    await _openRulesEditor(tester, '会话摘要');
+    await tester.tap(find.byTooltip(l10n.memoryPromptEditReset));
+    await tester.pumpAndSettle();
+    expect(settings.summaryPrompt, contains('[ADD]'));
+  });
   testWidgets('Router edits only the active language and resets to default', (
     tester,
   ) async {

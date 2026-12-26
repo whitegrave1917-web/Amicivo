@@ -451,6 +451,16 @@ class MemorySmartAdd {
       candidateIds,
       mergeableIds: mergeableIds,
     );
+    // A malformed automatic decision is not permission to save a fact.
+    // Explicit tool writes retain their local duplicate-check fallback.
+    if (source == MemorySource.extracted &&
+        ((normalized.degraded && normalized.targetId == null) ||
+            normalized.action != decision.action)) {
+      return const SmartAddResult(
+        action: SmartAddAction.skip,
+        reason: 'classification_failed',
+      );
+    }
     final typeLabel = MemoryEntry.typeToString(item.type);
     switch (normalized.action) {
       case SmartAddAction.skip:

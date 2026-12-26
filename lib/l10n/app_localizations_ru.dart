@@ -13275,6 +13275,10 @@ class AppLocalizationsRu extends AppLocalizations {
       'Сначала включите вход по коду устройства в настройках безопасности ChatGPT или разрешениях рабочей области.';
 
   @override
+  String get oauthBrowserClosed =>
+      'Браузер закрыт до завершения авторизации. Можно войти по коду устройства.';
+
+  @override
   String get oauthDeviceLogin => 'Использовать код устройства';
 
   @override

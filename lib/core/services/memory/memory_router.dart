@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import '../api/request_timeout.dart';
 import 'memory_prompts.dart';
+import 'memory_diagnostics.dart';
 
 import '../../utils/token_estimator.dart';
 
@@ -20,6 +21,29 @@ enum MemoryRouteTarget {
 enum MemoryRouteScope { none, visible, project }
 
 enum MemoryRouterFailure { unconfigured, timeout, invalidOutput, requestFailed }
+
+enum RouterOutputIssue {
+  empty,
+  tooLong,
+  invalidJson,
+  notObject,
+  missingField,
+  extraField,
+  decision,
+  scope,
+  confidence,
+  targets,
+  forbiddenTarget,
+  queries,
+  intent,
+  reason,
+  inconsistentPlan,
+}
+
+final class _RouteFormatException extends FormatException {
+  _RouteFormatException(this.issue) : super(issue.name);
+  final RouterOutputIssue issue;
+}
 
 typedef MemoryRouterMessage = ({String role, String text});
 typedef MemoryRouterModel =
@@ -39,6 +63,9 @@ final class MemoryRoute {
     required this.queries,
     required this.reason,
     this.failure,
+    this.diagnostic,
+    this.outputIssue,
+    this.fast = false,
   });
 
   final MemoryRouteDecision decision;
@@ -49,6 +76,23 @@ final class MemoryRoute {
   final List<String> queries;
   final String reason;
   final MemoryRouterFailure? failure;
+  final String? diagnostic;
+  final RouterOutputIssue? outputIssue;
+
+  final bool fast;
+  factory MemoryRoute.quick(String query, {required bool chinese}) =>
+      MemoryRoute._(
+        fast: true,
+        decision: MemoryRouteDecision.light,
+        confidence: 1,
+        intent: 'quick_recall',
+        targets: const [MemoryRouteTarget.globalMemory],
+        scope: MemoryRouteScope.visible,
+        queries: [query],
+        reason: chinese
+            ? '直接匹配长期记忆，跳过路由模型。'
+            : 'Direct long-term recall without a routing model.',
+      );
 
   bool get shouldRetrieve => targets.isNotEmpty && queries.isNotEmpty;
 
@@ -63,7 +107,13 @@ final class MemoryRoute {
         reason: 'explicit_tool_query',
       );
 
-  factory MemoryRoute._fallback(MemoryRouterFailure failure) => MemoryRoute._(
+  factory MemoryRoute._fallback(
+    MemoryRouterFailure failure, [
+    RouterOutputIssue? issue,
+    String? diagnostic,
+  ]) => MemoryRoute._(
+    diagnostic: diagnostic,
+    outputIssue: issue,
     decision: MemoryRouteDecision.skip,
     confidence: 0,
     intent: '',
@@ -84,53 +134,75 @@ final class MemoryRoute {
       'queries',
       'reason',
     };
-    Never invalid() => throw const FormatException('Invalid memory route');
-    if (response.length > 8192) invalid();
-    final raw = jsonDecode(response);
-    if (raw is! Map<String, dynamic> ||
-        raw.length != fields.length ||
-        !raw.keys.every(fields.contains)) {
-      invalid();
+    Never invalid(RouterOutputIssue issue) =>
+        throw _RouteFormatException(issue);
+    if (response.length > 8192) invalid(RouterOutputIssue.tooLong);
+    final text = response.trim();
+    if (text.isEmpty) invalid(RouterOutputIssue.empty);
+    // Only unwrap a single whole fenced document. Never extract JSON from prose.
+    final fence = RegExp(
+      r'^```(?:json)?\s*([\s\S]*?)\s*```$',
+      caseSensitive: false,
+    ).firstMatch(text);
+    final Object? raw;
+    try {
+      raw = jsonDecode(fence?.group(1) ?? text);
+    } on FormatException {
+      invalid(RouterOutputIssue.invalidJson);
     }
-    String readText(Object? value, int maxLength) {
-      if (value is! String ||
-          value.trim().isEmpty ||
-          value.length > maxLength) {
-        invalid();
+    if (raw is! Map<String, dynamic>) invalid(RouterOutputIssue.notObject);
+    if (!fields.every(raw.containsKey)) invalid(RouterOutputIssue.missingField);
+    if (!raw.keys.every(fields.contains)) invalid(RouterOutputIssue.extraField);
+    String readText(Object? value, int limit, RouterOutputIssue issue) {
+      if (value is! String || value.trim().isEmpty || value.length > limit) {
+        invalid(issue);
       }
       return value.trim();
     }
 
+    String normalize(Object? value) =>
+        value is String ? value.trim().toLowerCase() : '';
+    final decisionName = normalize(raw['decision']);
     final decision = MemoryRouteDecision.values
-        .where((value) => value.name.toUpperCase() == raw['decision'])
+        .where((v) => v.name == decisionName)
         .firstOrNull;
+    if (decision == null) invalid(RouterOutputIssue.decision);
+    final scopeName = normalize(raw['scope']);
     final scope = MemoryRouteScope.values
-        .where((value) => value.name == raw['scope'])
+        .where((v) => v.name == scopeName)
         .firstOrNull;
-    final score = raw['confidence'];
+    if (scope == null) invalid(RouterOutputIssue.scope);
+    final value = raw['confidence'];
+    final score = value is num
+        ? value.toDouble()
+        : value is String
+        ? double.tryParse(value)
+        : null;
+    if (score == null || !score.isFinite || score < 0 || score > 1) {
+      invalid(RouterOutputIssue.confidence);
+    }
     final rawTargets = raw['targets'];
-    final rawQueries = raw['queries'];
-    if (decision == null ||
-        scope == null ||
-        score is! num ||
-        !score.isFinite ||
-        score < 0 ||
-        score > 1 ||
-        rawTargets is! List ||
-        rawTargets.length > MemoryRouteTarget.values.length ||
-        rawQueries is! List ||
-        rawQueries.length > 4) {
-      invalid();
+    if (rawTargets is! List ||
+        rawTargets.length > MemoryRouteTarget.values.length) {
+      invalid(RouterOutputIssue.targets);
     }
     final targets = <MemoryRouteTarget>{};
     for (final name in rawTargets) {
-      final target = allowed
-          .where((value) => value.wireName == name)
+      final target = MemoryRouteTarget.values
+          .where((v) => v.wireName == normalize(name))
           .firstOrNull;
-      if (target == null || !targets.add(target)) invalid();
+      if (target == null || !targets.add(target)) {
+        invalid(RouterOutputIssue.targets);
+      }
+      if (!allowed.contains(target)) invalid(RouterOutputIssue.forbiddenTarget);
     }
-    final queries = rawQueries.map((value) => readText(value, 240)).toList();
-    if (queries.toSet().length != queries.length) invalid();
+    final rawQueries = raw['queries'];
+    if (rawQueries is! List || rawQueries.length > 4) {
+      invalid(RouterOutputIssue.queries);
+    }
+    final queries = rawQueries
+        .map((q) => readText(q, 240, RouterOutputIssue.queries))
+        .toSet();
     final empty = targets.isEmpty && queries.isEmpty;
     if (empty != (scope == MemoryRouteScope.none) ||
         targets.isEmpty != queries.isEmpty ||
@@ -141,16 +213,16 @@ final class MemoryRoute {
         (scope == MemoryRouteScope.project &&
             (targets.length != 1 ||
                 !targets.contains(MemoryRouteTarget.projectMemory)))) {
-      invalid();
+      invalid(RouterOutputIssue.inconsistentPlan);
     }
     return MemoryRoute._(
       decision: decision,
-      confidence: score.toDouble(),
-      intent: readText(raw['intent'], 160),
+      confidence: score,
+      intent: readText(raw['intent'], 160, RouterOutputIssue.intent),
       targets: List.unmodifiable(targets),
       scope: scope,
       queries: List.unmodifiable(queries),
-      reason: readText(raw['reason'], 240),
+      reason: readText(raw['reason'], 240, RouterOutputIssue.reason),
     );
   }
 }
@@ -180,6 +252,13 @@ Do not put database IDs or filter syntax into scope. Use project only when
 project_memory is the sole target. SKIP requires scope none and empty targets
 and queries. LIGHT and SEARCH require targets and queries. UNCERTAIN can
 either have an empty plan with scope none or a limited lookup plan.
+Output raw JSON only. No Markdown, commentary, nulls or extra keys.
+Use nonempty intent and reason in the user's language. Use visible for
+non-project searches. Examples of shape only; obey the actual allowedTargets:
+{"decision":"SKIP","confidence":1,"intent":"Explain","targets":[],"scope":"none","queries":[],"reason":"General knowledge"}
+{"decision":"LIGHT","confidence":0.8,"intent":"Personalize","targets":["global_memory"],"scope":"visible","queries":["food preferences"],"reason":"Optional preferences"}
+{"decision":"SEARCH","confidence":0.95,"intent":"Recall","targets":["global_memory","conversation_history"],"scope":"visible","queries":["previous build fix"],"reason":"Missing prior decision"}
+{"decision":"UNCERTAIN","confidence":0.3,"intent":"Resolve reference","targets":[],"scope":"none","queries":[],"reason":"Topic unclear"}
 ''';
 
   Future<MemoryRoute> route({
@@ -226,16 +305,31 @@ either have an empty plan with scope none or a limited lookup plan.
         timeout,
       ).timeout(timeout + const Duration(seconds: 1));
     } on RequestTimeoutException {
-      return MemoryRoute._fallback(MemoryRouterFailure.timeout);
+      return MemoryRoute._fallback(
+        MemoryRouterFailure.timeout,
+        null,
+        'Router · timeout (${timeout.inMilliseconds} ms)',
+      );
     } on TimeoutException {
-      return MemoryRoute._fallback(MemoryRouterFailure.timeout);
-    } catch (_) {
-      return MemoryRoute._fallback(MemoryRouterFailure.requestFailed);
+      return MemoryRoute._fallback(
+        MemoryRouterFailure.timeout,
+        null,
+        'Router · timeout (${timeout.inMilliseconds} ms)',
+      );
+    } catch (error) {
+      return MemoryRoute._fallback(
+        MemoryRouterFailure.requestFailed,
+        null,
+        'Router · ${recallFailure(error)}',
+      );
     }
     try {
       return MemoryRoute.parse(response, targets);
-    } on FormatException {
-      return MemoryRoute._fallback(MemoryRouterFailure.invalidOutput);
+    } on _RouteFormatException catch (error) {
+      return MemoryRoute._fallback(
+        MemoryRouterFailure.invalidOutput,
+        error.issue,
+      );
     }
   }
 

@@ -96,8 +96,7 @@ class MemoryRecallLogs {
             : disposition ?? 'outsideBudget',
         'channels': [for (final channel in channels) channel.name],
         if (detailed) 'keywordCoverage': hit.keywordCoverage,
-        if (detailed && hit.semanticScore != null)
-          'semanticScore': hit.semanticScore,
+        if (hit.semanticScore != null) 'semanticScore': hit.semanticScore,
       });
     }
 
@@ -131,6 +130,7 @@ class MemoryRecallLogs {
           : retrieval.tier.name.toUpperCase(),
       'fallback': fallback,
       'degraded': fallback && (retrieval?.rawHits.isNotEmpty ?? false),
+      if (details.route.fast) 'fast': true,
       'routerMs': details.routerTime.inMilliseconds,
       if (details.retrievalTime case final duration?)
         'retrievalMs': duration.inMilliseconds,
@@ -144,6 +144,16 @@ class MemoryRecallLogs {
       'selectedHistory': result?.historySnippets.length ?? 0,
       'assembledCount': assembledCount,
       'sources': sources,
+      if (result != null && result.scans.isNotEmpty)
+        'vectorScans': [
+          for (final scan in result.scans) scan.toJson(detailed: detailed),
+        ],
+      'diagnostics': [
+        if (details.route.diagnostic case final message?) message,
+        ...?result?.diagnostics,
+      ],
+      if (details.route.outputIssue case final issue?)
+        'routerIssue': issue.name,
       'errors': [
         if (details.route.failure case final failure?) failure.name,
         if (details.retrievalError) 'retrievalFailed',
@@ -153,7 +163,7 @@ class MemoryRecallLogs {
           target.wireName,
       ],
       if (detailed) ...{
-        'confidence': details.route.confidence,
+        if (!details.route.fast) 'confidence': details.route.confidence,
         'scope': details.route.scope.name,
         'targets': [
           for (final target in details.route.targets) target.wireName,

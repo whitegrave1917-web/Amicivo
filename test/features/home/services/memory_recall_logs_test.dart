@@ -1,5 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
+import 'package:Cuplivo/core/services/memory/memory_diagnostics.dart';
+import 'package:Cuplivo/core/services/memory/memory_retriever.dart';
 
 import 'package:Cuplivo/core/database/app_database.dart';
 import 'package:Cuplivo/core/database/chat_database_repository.dart';
@@ -11,7 +13,7 @@ import 'package:Cuplivo/features/home/services/memory_recall_logs.dart';
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-ChatRecallTrace _trace() {
+ChatRecallTrace _trace([MemoryRoute? override, MemorySearchResult? result]) {
   const targets = {MemoryRouteTarget.conversationHistory};
   final route = MemoryRoute.parse(
     jsonEncode({
@@ -27,11 +29,11 @@ ChatRecallTrace _trace() {
   );
   return (
     details: (
-      route: route,
+      route: override ?? route,
       routerTime: const Duration(milliseconds: 10),
       retrievalTime: const Duration(milliseconds: 20),
       retrieval: null,
-      result: null,
+      result: result,
       dispositions: const <(MemoryRouteTarget, String), String>{},
       retrievalError: true,
     ),
@@ -41,6 +43,52 @@ ChatRecallTrace _trace() {
 }
 
 void main() {
+  test('scores survive filtering and error responses never leak secrets', () {
+    final error = recallFailure(
+      const HttpException('HTTP 429: secret-api-key'),
+    );
+    expect(error, 'HTTP 429');
+    final trace = _trace(
+      null,
+      MemorySearchResult(
+        diagnostics: [error],
+        scans: const [
+          VectorScan(.65, [(id: 'm1', score: .55), (id: 'm2', score: .25)], 10),
+        ],
+      ),
+    );
+    for (final detailed in [false, true]) {
+      final row = MemoryRecallLogs.encode(
+        'chat',
+        'reply',
+        trace,
+        time: DateTime.now(),
+        detailed: detailed,
+      );
+      final scan = row['vectorScans'].single;
+      expect(scan['mean'], closeTo(.4, 1e-9));
+      expect(scan['passed'], 0);
+      expect(scan['max'], .55);
+      expect(scan['scores'] != null, detailed);
+      expect(jsonEncode(row), isNot(contains('secret')));
+    }
+  });
+  test('only safe router diagnostics persist after reopening', () async {
+    final dir = await Directory.systemTemp.createTemp('router-error');
+    addTearDown(() => dir.delete(recursive: true));
+    final route = await MemoryRouter(model: (_, _, _) async => 'secret-output')
+        .route(
+          currentMessage: 'private',
+          allowedTargets: {MemoryRouteTarget.globalMemory},
+        );
+    final logs = MemoryRecallLogs(directory: () async => dir);
+    logs.record('chat', 'reply', _trace(route), detailed: false);
+    await logs.read();
+    final rows = await MemoryRecallLogs(directory: () async => dir).read();
+    expect(rows.single['routerIssue'], 'invalidJson');
+    expect(jsonEncode(rows), isNot(contains('secret')));
+  });
+
   test(
     'logs survive reopening, omit raw text, age out and clear selectively',
     () async {

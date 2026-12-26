@@ -12484,6 +12484,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String get oauthDeviceHint => '请先在 ChatGPT 安全设置或工作区权限中启用设备码登录。';
 
   @override
+  String get oauthBrowserClosed => '浏览器已关闭，应用未收到授权结果。可在同一部手机上使用设备码登录。';
+
+  @override
   String get oauthDeviceLogin => '使用设备码登录';
 
   @override
@@ -12653,10 +12656,10 @@ class AppLocalizationsZh extends AppLocalizations {
   String get oauthStagePrepareBrowser => '准备浏览器登录';
 
   @override
-  String get oauthStageBrowserAuthorization => '浏览器授权与回调';
+  String get oauthStageBrowserAuthorization => '等待浏览器返回授权结果';
 
   @override
-  String get oauthStageExchangeToken => '交换登录令牌';
+  String get oauthStageExchangeToken => '已收到授权码，正在向服务器换取登录凭据';
 
   @override
   String get oauthStageRefreshToken => '刷新登录令牌';
@@ -33533,6 +33536,9 @@ class AppLocalizationsZhHans extends AppLocalizationsZh {
   String get oauthDeviceHint => '请先在 ChatGPT 安全设置或工作区权限中启用设备码登录。';
 
   @override
+  String get oauthBrowserClosed => '浏览器已关闭，应用未收到授权结果。可在同一部手机上使用设备码登录。';
+
+  @override
   String get oauthDeviceLogin => '使用设备码登录';
 
   @override
@@ -33702,10 +33708,10 @@ class AppLocalizationsZhHans extends AppLocalizationsZh {
   String get oauthStagePrepareBrowser => '准备浏览器登录';
 
   @override
-  String get oauthStageBrowserAuthorization => '浏览器授权与回调';
+  String get oauthStageBrowserAuthorization => '等待浏览器返回授权结果';
 
   @override
-  String get oauthStageExchangeToken => '交换登录令牌';
+  String get oauthStageExchangeToken => '已收到授权码，正在向服务器换取登录凭据';
 
   @override
   String get oauthStageRefreshToken => '刷新登录令牌';
@@ -54595,6 +54601,9 @@ class AppLocalizationsZhHant extends AppLocalizationsZh {
 
   @override
   String get oauthDeviceHint => '請先在 ChatGPT 安全設定或工作區權限中啟用裝置碼登入。';
+
+  @override
+  String get oauthBrowserClosed => '瀏覽器已關閉，應用程式未收到授權結果。可在同一支手機上使用裝置碼登入。';
 
   @override
   String get oauthDeviceLogin => '使用裝置碼登入';

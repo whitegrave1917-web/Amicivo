@@ -903,7 +903,7 @@ abstract final class MemoryTools {
       if (content.isEmpty) continue;
 
       final conv = chatService.getConversation(m.conversationId);
-      final summary = conv?.summary?.trim();
+      final summary = conv?.shareableSummary?.trim();
       results.add({
         'conversationId': m.conversationId,
         'title': m.conversationTitle,

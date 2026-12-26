@@ -3,6 +3,7 @@ import 'package:provider/provider.dart';
 
 import '../../../core/providers/settings_provider.dart';
 import '../../../core/services/chat/chat_service.dart';
+import '../../../core/services/memory/memory_router.dart';
 import '../../../l10n/app_localizations.dart';
 import '../../chat/widgets/chat_memory_recall_card.dart';
 import '../../home/services/chat_memory_recall.dart';
@@ -129,7 +130,7 @@ class _MemoryRecallLogsPageState extends State<MemoryRecallLogsPage> {
                         '${row['status']} · ${format.formatShortDate(time)} ${format.formatTimeOfDay(TimeOfDay.fromDateTime(time))}',
                       ),
                       subtitle: Text(
-                        '${row['decision']} · Router ${row['routerMs']} ms'
+                        '${row['decision']} · ${row['fast'] == true ? (l10n.localeName.startsWith('zh') ? '快速召回' : 'Quick') : 'Router ${row['routerMs']} ms'}'
                         '${row['retrievalMs'] == null ? '' : ' · ${l10n.memoryRecallQueries} ${row['retrievalMs']} ms'}',
                       ),
                       trailing: const Icon(Icons.chevron_right),
@@ -168,7 +169,7 @@ class _RecallLogDetail extends StatelessWidget {
         padding: const EdgeInsets.all(16),
         children: [
           Text(
-            '${row['status']} · Router ${row['decision']} · ${row['routerMs']} ms',
+            '${row['status']} · ${row['fast'] == true ? (l10n.localeName.startsWith('zh') ? '快速召回' : 'Quick') : 'Router ${row['decision']} · ${row['routerMs']} ms'}',
           ),
           if (row['retrievalMs'] != null)
             Text('${l10n.memoryRecallQueries} · ${row['retrievalMs']} ms'),
@@ -193,8 +194,24 @@ class _RecallLogDetail extends StatelessWidget {
                   '${l10n.memoryRecallRawHits} ${values[1]} · '
                   '${l10n.memoryRecallSelected} ${values[2]}',
                 ),
+          for (final diagnostic
+              in (row['diagnostics'] as List? ?? const []).whereType<String>())
+            SelectableText(diagnostic),
+          for (final scan
+              in (row['vectorScans'] as List? ?? const [])
+                  .whereType<RecallLogRow>())
+            RecallSimilarityPanel(
+              scan: scan,
+              openSource: (id) =>
+                  _openSource(context, {'id': id, 'target': 'global_memory'}),
+            ),
           if (row['confidence'] != null)
             Text('${row['scope']} · ${row['confidence']} · ${row['targets']}'),
+          if (RouterOutputIssue.values
+                  .where((v) => v.name == row['routerIssue'])
+                  .firstOrNull
+              case final issue?)
+            Text(routerIssueText(context, issue)),
           if ((row['errors'] as List?)?.isNotEmpty ?? false)
             Text(
               '${l10n.memoryRecallDegraded} · ${(row['errors'] as List).join(' · ')}',
@@ -232,7 +249,8 @@ class _RecallLogDetail extends StatelessWidget {
                   ...(source['channels'] as List? ?? const []),
                   if (source['keywordCoverage'] != null)
                     source['keywordCoverage'],
-                  if (source['semanticScore'] != null) source['semanticScore'],
+                  if (source['semanticScore'] case final num score)
+                    'Embedding ${score.toStringAsFixed(3)}',
                 ].join(' · '),
               ),
               trailing: const Icon(Icons.chevron_right),

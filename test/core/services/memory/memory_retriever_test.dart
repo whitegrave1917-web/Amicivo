@@ -1,4 +1,6 @@
 import 'dart:convert';
+import 'package:Cuplivo/core/providers/settings_provider.dart';
+import 'package:Cuplivo/core/utils/multimodal_input_utils.dart';
 
 import 'package:Cuplivo/core/database/app_database.dart';
 import 'package:Cuplivo/core/database/business_preferences.dart';
@@ -46,6 +48,7 @@ void main() {
   late List<List<String>> documentCalls;
   late List<List<String>> queryCalls;
   var offline = false;
+  var slowQuery = false;
 
   MemoryEmbeddingModel model([
     String version = '1',
@@ -60,6 +63,9 @@ void main() {
     embed: (inputs, task, _) async {
       (task == EmbeddingTask.document ? documentCalls : queryCalls).add(inputs);
       if (offline) throw StateError('offline');
+      if (slowQuery && task == EmbeddingTask.query) {
+        await Future<void>.delayed(const Duration(milliseconds: 200));
+      }
       return [
         for (final text in inputs)
           text.contains('desert') ? [0.0, 1.0] : [1.0, 0.0],
@@ -78,6 +84,7 @@ void main() {
     documentCalls = [];
     queryCalls = [];
     offline = false;
+    slowQuery = false;
   });
   tearDown(() => db.close());
 
@@ -86,6 +93,174 @@ void main() {
     type: MemoryType.workflow,
     content: text,
     source: MemorySource.manual,
+  );
+
+  test(
+    'slow query falls back once and late results cannot change selection',
+    () async {
+      final item = await add('Flutter settings');
+      await add('unrelated');
+      final index = MemoryVectorIndex(db, model());
+      await index.refresh();
+      addTearDown(index.dispose);
+      slowQuery = true;
+      final result =
+          await MemoryRetriever(
+            chat,
+            vectorIndex: index,
+            config: const MemoryRetrieverConfig(
+              fastTimeout: Duration(milliseconds: 50),
+            ),
+          ).retrieve(
+            MemoryRoute.quick('Flutter', chinese: false),
+            allowedTargets: _targets,
+            allowPastConversationRecall: false,
+          );
+      expect(result.embeddingFailed, isTrue);
+      expect(result.memories.single.id, item.id);
+      await Future<void>.delayed(const Duration(milliseconds: 220));
+      expect(
+        result.memories.single.channels,
+        contains(MemorySearchChannel.keyword),
+      );
+      expect(queryCalls, hasLength(1));
+    },
+  );
+
+  test(
+    'quick recall bypasses Router, queries once and fails over only on error',
+    () async {
+      await add('Flutter build preference');
+      await add('desert unrelated');
+      final index = MemoryVectorIndex(db, model());
+      await index.refresh();
+      addTearDown(index.dispose);
+      final user = ChatMessage(
+        id: 'u',
+        conversationId: 'chat',
+        role: 'user',
+        content: 'Flutter?',
+      );
+      final earlier = ChatMessage(
+        id: 'old',
+        conversationId: 'chat',
+        role: 'user',
+        content: 'build settings',
+      );
+      final who = Assistant(
+        id: 'a1',
+        name: 'Quick',
+        enableMemory: true,
+        allowPastConversationRecall: true,
+      );
+      ChatRecallDetails? details;
+      Future<String> run({bool indexed = true, bool enabled = true}) =>
+          recallChatMemory(
+            fast: true,
+            router: MemoryRouter(
+              model: (_, _, _) async => fail('unexpected Router call'),
+            ),
+            retriever: () =>
+                MemoryRetriever(chat, vectorIndex: indexed ? index : null),
+            assistant: who.copyWith(autoRecallLongTermMemory: enabled),
+            conversationId: 'chat',
+            messages: [earlier, user],
+            apiMessages: [
+              {
+                'role': 'user',
+                imageContextOwnerKey: user.id,
+                'content': user.content,
+              },
+            ],
+            userId: user.id,
+            chinese: false,
+            onDetails: (d) => details = d,
+          );
+      expect(await run(enabled: false), isEmpty);
+      expect(queryCalls, isEmpty);
+      expect(await run(), contains('Flutter build preference'));
+      expect(queryCalls.single.single, contains('build settings'));
+      expect(
+        details!.retrieval!.lookups.single.channel,
+        MemoryLookupChannel.embedding,
+      );
+      expect(details!.route.fast, isTrue);
+      offline = true;
+      expect(await run(), contains('Flutter'));
+      expect(details!.result!.embeddingFailed, isTrue);
+      expect(
+        details!.retrieval!.lookups.last.channel,
+        MemoryLookupChannel.memoryKeyword,
+      );
+      expect(await run(indexed: false), contains('Flutter'));
+      expect(queryCalls, hasLength(2));
+      expect(
+        details!.retrieval!.lookups.single.channel,
+        MemoryLookupChannel.memoryKeyword,
+      );
+    },
+  );
+
+  test(
+    'subthreshold vector success returns nothing even for an exact keyword',
+    () async {
+      await add('orchid');
+      final controlled = MemoryEmbeddingModel(
+        providerKey: 'fake',
+        modelId: 'cosine',
+        version: '1',
+        dimensions: 2,
+        requestIdentity: const {},
+        documentText: (s) => s,
+        embed: (inputs, task, _) async => [
+          for (final _ in inputs)
+            task == EmbeddingTask.query ? [1.0, 0.0] : [0.6, 0.8],
+        ],
+      );
+      for (final threshold in [.8, .65, .6]) {
+        final config = MemoryRetrieverConfig(quickThreshold: threshold);
+        final index = MemoryVectorIndex(db, controlled, config: config);
+        addTearDown(index.dispose);
+        await index.refresh();
+        MemoryRetrievalDetails? details;
+        final result =
+            await MemoryRetriever(
+              chat,
+              vectorIndex: index,
+              config: config,
+            ).retrieve(
+              MemoryRoute.quick('orchid', chinese: false),
+              allowedTargets: _targets,
+              allowPastConversationRecall: false,
+              onDetails: (d) => details = d,
+            );
+        expect(details!.lookups.single.channel, MemoryLookupChannel.embedding);
+        expect(result.embeddingFailed, isFalse);
+        expect(result.scans.single.threshold, threshold);
+        expect(result.scans.single.scores.single.score, closeTo(.6, 1e-8));
+        expect(result.memories.length, threshold <= .6 ? 1 : 0);
+      }
+    },
+  );
+  test(
+    'quick recall does not bypass similarity threshold or include snapshot IDs',
+    () async {
+      final known = await add('Flutter build');
+      final index = MemoryVectorIndex(db, model());
+      await index.refresh();
+      addTearDown(index.dispose);
+      for (final query in ['desert Flutter', 'Flutter']) {
+        final result = await MemoryRetriever(chat, vectorIndex: index).retrieve(
+          MemoryRoute.quick(query, chinese: false),
+          allowedTargets: _targets,
+          excludedMemoryIds: query == 'Flutter' ? {known.id} : {},
+          allowPastConversationRecall: true,
+        );
+        expect(result.memories, isEmpty);
+        expect(result.historySnippets, isEmpty);
+      }
+      expect(queryCalls, hasLength(2));
+    },
   );
 
   test(
@@ -219,6 +394,55 @@ void main() {
       isNull,
     );
   });
+
+  test(
+    'pins persist without changing fact date, bypass auto limits and respect scope',
+    () async {
+      final first = await add('Always include this');
+      await add('More recent');
+      final other = await memories.create(
+        scope: MemoryScope.assistant,
+        assistantId: 'a2',
+        type: MemoryType.workflow,
+        content: 'Private pin',
+        source: MemorySource.manual,
+      );
+      expect(MemoryEntry.fromPayload(first.toPayload()).pinned, isFalse);
+      for (final id in [first.id, other.id]) {
+        expect(await memories.setPinned(id, true), isTrue);
+      }
+      final stored = (await chat.queryVisibleMemories(
+        assistantId: 'a1',
+      )).firstWhere((e) => e.id == first.id);
+      expect(stored.pinned, isTrue);
+      expect(stored.updatedAt.isAtSameMomentAs(first.updatedAt), isTrue);
+      Future<MemorySnapshotState> read(int? limit) => readMemorySnapshot(
+        repository: chat,
+        assistantId: 'a1',
+        lang: MemoryPromptLang.en,
+        maxItems: 1,
+        fullInjectionTypes: const {},
+        includeProfile: false,
+        coreLimit: limit,
+        coreTokenBudget: 1,
+      );
+      for (final limit in [0, 1, null]) {
+        final snap = await read(limit);
+        expect(first.content.allMatches(snap.prefix), hasLength(1));
+        expect(snap.prefix, isNot(contains(other.content)));
+        expect(
+          snap.context.blocks.where((b) => b.recordId == first.id),
+          hasLength(1),
+        );
+      }
+      await memories.archive(first.id);
+      expect((await read(0)).isEmpty, isTrue);
+      await memories.restore(first.id);
+      expect((await read(0)).prefix, contains(first.content));
+      await memories.setPinned(first.id, false);
+      expect((await read(0)).isEmpty, isTrue);
+    },
+  );
 
   test(
     'core snapshot uses manual priority, visible scope and both budgets',
@@ -378,7 +602,9 @@ void main() {
       ];
       var routeCalls = 0;
       ChatRecallDetails? diagnostics;
+      final replay = RecallReplay();
       final text = await recallChatMemory(
+        replay: replay,
         router: MemoryRouter(
           model: (_, input, _) async {
             routeCalls++;
@@ -419,6 +645,40 @@ void main() {
       );
       expect(text, contains('Flutter compiler notes'));
       expect(text, contains('<past_message'));
+      await chat.putMessage(current);
+      final parent = conversations.first;
+      await replay.save(chat, parent, assistant, current, false);
+      var mode = MemoryRecallMode.smart;
+      apiMessages.single[multimodalInternalRevisionIdKey] = current.id;
+      Future<RecallReplay> reload(Assistant a) => RecallReplay.load(
+        db: chat,
+        conversation: parent,
+        assistant: a,
+        mode: mode,
+        messages: [current],
+        api: apiMessages,
+      );
+      final restored = await reload(assistant);
+      expect(restored.blocks[current.id], text);
+      expect(restored.historyIds, {'message-earlier'});
+      final repeats = await retriever.retrieve(
+        route,
+        allowedTargets: targets,
+        allowPastConversationRecall: true,
+        assistantId: 'a1',
+        conversationId: 'current',
+        excludedHistoryIds: restored.historyIds,
+      );
+      expect(repeats.historySnippets, isEmpty);
+      expect(
+        (await reload(
+          assistant.copyWith(allowPastConversationRecall: false),
+        )).blocks,
+        isEmpty,
+      );
+      mode = MemoryRecallMode.fast;
+      expect((await reload(assistant)).blocks, isEmpty);
+
       applyChatMemoryRecall(
         apiMessages,
         userId: current.id,

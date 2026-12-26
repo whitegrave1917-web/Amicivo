@@ -457,6 +457,10 @@ class _OAuthLoginPanelState extends State<OAuthLoginPanel> {
           ),
         ],
         if (_browserLogin) ...[
+          if (_error == null) ...[
+            const SizedBox(height: 12),
+            Text(l.oauthBrowserClosed, textAlign: TextAlign.center),
+          ],
           const SizedBox(height: 12),
           Center(
             child: IosTileButton(

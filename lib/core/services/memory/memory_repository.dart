@@ -288,6 +288,20 @@ class MemoryRepository extends JsonBlobStore<MemoryEntry> {
       current.content == expected.content &&
       current.updatedAt == expected.updatedAt;
 
+  // A pin changes inclusion, not the date or classification of the fact.
+  Future<bool> setPinned(String id, bool pinned) => runExclusive(() async {
+    final all = await readAll();
+    final i = all.indexWhere(
+      (e) => e.id == id && e.status == MemoryStatus.active,
+    );
+    if (i < 0) return false;
+    if (all[i].pinned == pinned) return true;
+    all[i] = all[i].copyWith(pinned: pinned);
+    await writeAll(all);
+    _recordMutation(pinned ? 'pinned' : 'unpinned', id, entry: all[i]);
+    return true;
+  });
+
   Future<MemoryEntry?> updateType(String id, MemoryType type) {
     return runExclusive(() async {
       final all = await readAll();
@@ -486,7 +500,33 @@ class MemoryRepository extends JsonBlobStore<MemoryEntry> {
     });
   }
 
-  Future<void> putProfileField(String key, String value, MemorySource source) {
+  Future<void> putProfileField(
+    String key,
+    String value,
+    MemorySource source,
+  ) async {
+    await _putProfileField(key, value, source);
+  }
+
+  Future<bool> putDistilledProfileField(
+    String key,
+    String value, {
+    required UserProfileField? expected,
+  }) => _putProfileField(
+    key,
+    value,
+    MemorySource.distilled,
+    expected: expected,
+    checkSnapshot: true,
+  );
+
+  Future<bool> _putProfileField(
+    String key,
+    String value,
+    MemorySource source, {
+    UserProfileField? expected,
+    bool checkSnapshot = false,
+  }) {
     return runExclusive(() async {
       if (!UserProfileField.isValidKey(key)) {
         throw ArgumentError.value(key, 'key', 'Invalid profile field key');
@@ -501,6 +541,16 @@ class MemoryRepository extends JsonBlobStore<MemoryEntry> {
       }
       final fields = await _readProfileFields();
       final index = fields.indexWhere((field) => field.key == key);
+      if (checkSnapshot) {
+        final current = index < 0 ? null : fields[index];
+        if (current?.source == MemorySource.manual ||
+            current?.value == trimmed ||
+            current?.updatedAt != expected?.updatedAt ||
+            current?.source != expected?.source ||
+            current?.value != expected?.value) {
+          return false;
+        }
+      }
       final next = UserProfileField(
         key: key,
         value: trimmed,
@@ -518,6 +568,7 @@ class MemoryRepository extends JsonBlobStore<MemoryEntry> {
         'profileWritten',
         fields: {'profileKey': key, 'source': source.name},
       );
+      return true;
     });
   }
 

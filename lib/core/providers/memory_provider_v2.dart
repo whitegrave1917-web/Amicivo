@@ -91,7 +91,10 @@ class MemoryProviderV2 extends ChangeNotifier {
             );
       final profile = await chatRepository.readProfileFields();
       final orphans = await chatRepository.countOrphanAssistantMemories();
-      _entries = entries;
+      _entries = [
+        ...entries.where((e) => e.pinned && e.status == MemoryStatus.active),
+        ...entries.where((e) => !e.pinned || e.status != MemoryStatus.active),
+      ];
       _profileFields = profile;
       _orphanCount = orphans;
       notifyListeners();
@@ -197,6 +200,12 @@ class MemoryProviderV2 extends ChangeNotifier {
     );
     await _refreshAfterWrite();
     return entry;
+  }
+
+  Future<bool> setPinned(String id, bool pinned) async {
+    final ok = await repository.setPinned(id, pinned);
+    await _refreshAfterWrite();
+    return ok;
   }
 
   Future<bool> archive(String id) async {

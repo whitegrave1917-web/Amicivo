@@ -5,6 +5,7 @@ import 'memory_retriever_config.dart';
 import 'memory_router.dart';
 import 'memory_tokenizer.dart';
 import 'memory_vector_index.dart';
+import 'memory_diagnostics.dart';
 
 enum MemorySearchChannel { keyword, semantic }
 
@@ -34,6 +35,8 @@ class MemorySearchResult {
     this.historySnippets = const [],
     this.unavailableTargets = const {},
     this.embeddingFailed = false,
+    this.scans = const [],
+    this.diagnostics = const [],
     this.estimatedTokens = 0,
   });
 
@@ -41,6 +44,8 @@ class MemorySearchResult {
   final List<MemorySearchHit<ConversationSearchMatch>> historySnippets;
   final Set<MemoryRouteTarget> unavailableTargets;
   final bool embeddingFailed;
+  final List<VectorScan> scans;
+  final List<String> diagnostics;
   final int estimatedTokens;
 }
 
@@ -62,11 +67,13 @@ class MemoryRetriever {
   const MemoryRetriever(
     this.repository, {
     this.vectorIndex,
+    this.indexStatus,
     this.config = const MemoryRetrieverConfig(),
   });
 
   final ChatDatabaseRepository repository;
   final MemoryVectorIndex? vectorIndex;
+  final String? indexStatus;
   final MemoryRetrieverConfig config;
 
   Future<MemorySearchResult> retrieve(
@@ -80,6 +87,7 @@ class MemoryRetriever {
     MemorySearchLimits? explicitLimits,
     bool includeAssistantMemories = false,
     Set<String> excludedMemoryIds = const {},
+    Set<String> excludedHistoryIds = const {},
     MemoryType? memoryType,
     String Function(String text, List<String> tokens)? historyExcerpt,
     Future<List<ConversationSearchMatch>> Function(List<String>, int)?
@@ -89,7 +97,13 @@ class MemoryRetriever {
     final full =
         route.decision == MemoryRouteDecision.search &&
         route.confidence >= config.minSearchConfidence;
-    final limits = explicitLimits ?? (full ? config.search : config.light);
+    final limits =
+        explicitLimits ??
+        (route.fast
+            ? config.fast
+            : full
+            ? config.search
+            : config.light);
     final memoryAssistantId = includeAssistantMemories ? assistantId : null;
     final lookups = <MemoryLookup>[];
     final rawHits = <MemoryLookupChannel, int>{};
@@ -118,6 +132,8 @@ class MemoryRetriever {
     }
     final memories = <String, _Candidate<MemoryEntry>>{};
     final history = <String, _Candidate<ConversationSearchMatch>>{};
+    final scans = <VectorScan>[];
+    final diagnostics = <String>[];
     var embeddingFailed = false;
     final historyAllowed =
         allowPastConversationRecall &&
@@ -134,7 +150,8 @@ class MemoryRetriever {
       final tokens = MemoryTokenizer.tokenize(query);
       if (targets.contains(MemoryRouteTarget.globalMemory) &&
           limits.memoryCandidates > 0) {
-        if (tokens.isNotEmpty) {
+        Future<void> keyword() async {
+          if (tokens.isEmpty) return;
           try {
             if (onDetails != null) {
               lookups.add((
@@ -160,11 +177,17 @@ class MemoryRetriever {
                 tokens,
               );
             }
-          } catch (_) {
+          } catch (error) {
+            diagnostics.add('LIKE · ${recallFailure(error)}');
             unavailable.add(MemoryRouteTarget.globalMemory);
           }
         }
+
         final index = vectorIndex;
+        if (index == null && indexStatus != null) {
+          diagnostics.add('Embedding · $indexStatus → LIKE');
+        }
+        if (!route.fast || index == null) await keyword();
         if (index != null) {
           try {
             if (onDetails != null) {
@@ -173,12 +196,20 @@ class MemoryRetriever {
                 channel: MemoryLookupChannel.embedding,
               ));
             }
-            final hits = await index.searchVisible(
+            VectorScan? scan;
+            final lookup = index.searchVisible(
               query,
               limit: limits.memoryCandidates,
               assistantId: memoryAssistantId,
               type: memoryType,
+              queryTimeout: route.fast ? config.fastTimeout : null,
+              threshold: route.fast ? config.quickThreshold : null,
+              onScan: onDetails == null ? null : (value) => scan = value,
             );
+            final hits = await (route.fast
+                ? lookup.timeout(config.fastTimeout)
+                : lookup);
+            if (scan != null) scans.add(scan!);
             countHits(MemoryLookupChannel.embedding, hits.length);
             final current = {
               for (final entry in await repository.memoriesByIds(
@@ -206,8 +237,22 @@ class MemoryRetriever {
                   ? candidate.semantic
                   : hit.score;
             }
-          } catch (_) {
+          } catch (error) {
+            final reason = switch (error) {
+              NoMemoryVectors e =>
+                'noVectors (stale=${e.stale}, invalid=${e.invalid})',
+              MemoryEmbeddingDimensionMismatch e =>
+                'dimensions ${e.expected} → ${e.actual}',
+              _ => recallFailure(error),
+            };
+            final timeout = route.fast
+                ? config.fastTimeout
+                : index.config.embeddingTimeout;
+            diagnostics.add(
+              'Embedding · $reason${reason == 'timeout' ? ' (${timeout.inMilliseconds} ms)' : ''}${route.fast ? ' → LIKE' : ''}',
+            );
             embeddingFailed = true;
+            if (route.fast) await keyword();
           }
         }
       }
@@ -263,7 +308,8 @@ class MemoryRetriever {
               scoreText: scoreText,
             );
           }
-        } catch (_) {
+        } catch (error) {
+          diagnostics.add('FTS5 · ${recallFailure(error)}');
           unavailable.add(MemoryRouteTarget.conversationHistory);
         }
       }
@@ -275,9 +321,11 @@ class MemoryRetriever {
               .toList()
             ..sort(_compare))
           .take(limits.memoryCandidates),
-      ...(history.values.toList()..sort(_compare)).take(
-        limits.historyCandidates,
-      ),
+      ...(history.values
+              .where((candidate) => !excludedHistoryIds.contains(candidate.id))
+              .toList()
+            ..sort(_compare))
+          .take(limits.historyCandidates),
     ]..sort(_compare);
     final selectedMemories = <MemorySearchHit<MemoryEntry>>[];
     final selectedHistory = <MemorySearchHit<ConversationSearchMatch>>[];
@@ -326,6 +374,8 @@ class MemoryRetriever {
       historySnippets: List.unmodifiable(selectedHistory),
       unavailableTargets: Set.unmodifiable(unavailable),
       embeddingFailed: embeddingFailed,
+      diagnostics: diagnostics,
+      scans: scans,
       estimatedTokens: limits.tokenBudget - remaining,
     );
   }

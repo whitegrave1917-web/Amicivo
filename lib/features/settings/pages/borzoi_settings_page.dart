@@ -11,8 +11,11 @@ import '../../../l10n/app_localizations.dart';
 
 const _channel = MethodChannel('cuplivo/borzoi');
 
-Future<void> previewBark(BorzoiBark bark) =>
-    _channel.invokeMethod<void>('previewBark', bark.name);
+Future<void> previewBark(BuildContext context, BorzoiBark bark) =>
+    _channel.invokeMethod<void>('previewBark', {
+      'bark': bark.name,
+      'language': Localizations.localeOf(context).languageCode,
+    });
 
 class BorzoiSettingsPage extends StatefulWidget {
   const BorzoiSettingsPage({super.key});
@@ -127,7 +130,9 @@ class _BorzoiSettingsPageState extends State<BorzoiSettingsPage> {
                           ? const Icon(Icons.audio_file_outlined)
                           : IconButton(
                               tooltip: labels.borzoiSample,
-                              onPressed: _busy ? null : () => previewBark(bark),
+                              onPressed: _busy
+                                  ? null
+                                  : () => previewBark(context, bark),
                               icon: const Icon(Icons.play_circle_outline),
                             ),
                       onTap: () {

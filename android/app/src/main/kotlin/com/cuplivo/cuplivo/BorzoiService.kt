@@ -22,6 +22,14 @@ import java.util.concurrent.Executors
 /** A projection session with a detached output surface between taps. */
 class BorzoiService : Service() {
     companion object {
+        // Use Flutter's selected language only for the pet, never the entire process.
+        fun localized(base: android.content.Context, language: String?): android.content.Context {
+            if (language.isNullOrBlank()) return base
+            val config = android.content.res.Configuration()
+            config.setLocale(java.util.Locale.forLanguageTag(language))
+            return base.createConfigurationContext(config)
+        }
+
         // Short local samples use the media stream, independent of call ringer mode.
         fun importBark(context: android.content.Context): Boolean = runCatching {
             val staged = java.io.File(context.filesDir, "borzoi-bark.pending")
@@ -88,6 +96,7 @@ class BorzoiService : Service() {
     }
     private val encoder = Executors.newSingleThreadExecutor()
     private val main = Handler(Looper.getMainLooper())
+    private var petContext: android.content.Context = this
     private val wm by lazy { getSystemService(WINDOW_SERVICE) as WindowManager }
     private var projection: MediaProjection? = null
     private var display: VirtualDisplay? = null
@@ -176,9 +185,10 @@ class BorzoiService : Service() {
             releaseSession()
         }
         try {
+            petContext = localized(this, intent.getStringExtra("language"))
             sessionId = requireNotNull(intent.getStringExtra("session"))
             val channel = "borzoi_capture"
-            val title = getString(R.string.pet_title)
+            val title = petContext.getString(R.string.pet_title)
             if (Build.VERSION.SDK_INT >= 26) {
                 val nm = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
                 nm.createNotificationChannel(NotificationChannel(channel, title, NotificationManager.IMPORTANCE_LOW))
@@ -187,7 +197,7 @@ class BorzoiService : Service() {
                 PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
             val notification = NotificationCompat.Builder(this, channel)
                 .setSmallIcon(android.R.drawable.ic_menu_camera).setContentTitle(title)
-                .addAction(0, getString(R.string.pet_stop), stop).setOngoing(true).build()
+                .addAction(0, petContext.getString(R.string.pet_stop), stop).setOngoing(true).build()
             if (Build.VERSION.SDK_INT >= 29) {
                 startForeground(48403, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
             } else startForeground(48403, notification)
@@ -219,7 +229,7 @@ class BorzoiService : Service() {
             }
             Toast.makeText(this, title, Toast.LENGTH_SHORT).show()
         } catch (_: Exception) {
-            Toast.makeText(this, R.string.pet_error, Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, petContext.getString(R.string.pet_error), Toast.LENGTH_SHORT).show()
             stopSelf()
         }
         return START_NOT_STICKY
@@ -249,7 +259,7 @@ class BorzoiService : Service() {
             y = dp(150)
         }
         val dog = ImageView(this).apply {
-            contentDescription = getString(R.string.pet_title)
+            contentDescription = petContext.getString(R.string.pet_title)
             setImageBitmap(portrait())
             setOnClickListener {
                 if (busy) return@setOnClickListener
@@ -421,7 +431,7 @@ class BorzoiService : Service() {
             feedback.postDelayed({
                 if (!silenced) {
                     player?.release()
-                    player = playBark(this, rates[index], bark)
+                    player = playBark(petContext, rates[index], bark)
                     silenced = player == null
                 }
             }, beats[index])
@@ -457,7 +467,7 @@ class BorzoiService : Service() {
 
     private fun android.widget.LinearLayout.option(label: Int, action: () -> Unit) {
         addView(android.widget.TextView(context).apply {
-            setText(label)
+            text = petContext.getString(label)
             typeface = bubbleFont
             textSize = 17f
             setTextColor(0xFF472338.toInt())
@@ -525,7 +535,7 @@ class BorzoiService : Service() {
     private fun question(bitmap: Bitmap) {
         val body = panelBody()
         val field = android.widget.EditText(this).apply {
-            setHint(R.string.pet_ask)
+            hint = petContext.getString(R.string.pet_ask)
             setTextColor(0xFF472338.toInt())
             setHintTextColor(0xFF866363.toInt())
             minLines = 2
@@ -620,7 +630,7 @@ class BorzoiService : Service() {
     private fun failed() {
         finishCapture()
         idleMotion()
-        Toast.makeText(this, R.string.pet_error, Toast.LENGTH_SHORT).show()
+        Toast.makeText(this, petContext.getString(R.string.pet_error), Toast.LENGTH_SHORT).show()
     }
 
     private fun finishCapture() {
@@ -665,13 +675,13 @@ class BorzoiService : Service() {
                 setStroke(dp(1), Color.parseColor("#99FFE6CE"))
             }
             setPadding(dp(6), dp(6), dp(6), dp(4))
-            contentDescription = getString(R.string.pet_dismiss)
+            contentDescription = petContext.getString(R.string.pet_dismiss)
             addView(ImageView(context).apply {
                 setImageBitmap(bitmap)
                 scaleType = ImageView.ScaleType.FIT_CENTER
             }, dp(80), dp(76))
             addView(android.widget.TextView(context).apply {
-                setText(R.string.pet_dismiss)
+                text = petContext.getString(R.string.pet_dismiss)
                 setTextColor(Color.parseColor("#FFF1DB"))
                 textSize = 11f
                 gravity = Gravity.CENTER
@@ -707,7 +717,7 @@ class BorzoiService : Service() {
                             "changed" -> R.string.pet_changed
                             else -> R.string.pet_failed
                         }
-                        Toast.makeText(this, label, Toast.LENGTH_SHORT).show()
+                        Toast.makeText(this, petContext.getString(label), Toast.LENGTH_SHORT).show()
                         if (status == "changed") stopSelf()
                         else if (status != "sent" && status != "queued" && motion.active == "wait") idleMotion()
                     }

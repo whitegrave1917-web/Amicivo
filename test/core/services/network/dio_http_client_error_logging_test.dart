@@ -71,6 +71,22 @@ void main() {
     }
   });
 
+  test('HTTP failures report stage, timing and payload size', () async {
+    final client = DioHttpClient(
+      adapter: _StreamingAdapter(
+        Stream.value(Uint8List.fromList(utf8.encode('busy'))),
+        statusCode: 429,
+      ),
+    );
+    addTearDown(client.close);
+    final response = await client.get(Uri.parse('https://test.invalid'));
+    expect(response.body, 'busy');
+    await RequestLogger.setEnabled(false);
+    final text = await File('${tempDir.path}/logs/logs.txt').readAsString();
+    expect(text, contains('error=HTTP 429 stage=response elapsedMs='));
+    expect(text, contains('bytes=4'));
+    expect(text, contains('body=busy'));
+  });
   test(
     'logging an interrupted error body retains the no-retry verdict',
     () async {
@@ -267,6 +283,8 @@ void main() {
     expect(errors, [same(error)]);
     final log = await waitForLog(const ['error=Bad state: stream-broken']);
     expect(loggedChunks(log).values.single, '\uFFFD');
+    expect(log, contains('stage=responseStream elapsedMs='));
+    expect(log, contains('status=200 bytes=2'));
     expect(log.lastIndexOf('chunk='), lessThan(log.indexOf('error=')));
   });
 

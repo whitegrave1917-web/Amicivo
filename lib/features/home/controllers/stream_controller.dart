@@ -5,7 +5,9 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import '../../../core/models/chat_message.dart';
 import '../../../core/models/message_part.dart';
+import '../../../core/models/input_cost.dart';
 import '../../../core/models/token_usage.dart';
+import '../services/input_cost_plan.dart';
 import '../../../core/providers/settings_provider.dart';
 import '../../../core/services/api/chat_api_service.dart';
 import '../../../core/services/api/stream/stream_chunk.dart';
@@ -1634,6 +1636,7 @@ class GenerationContext {
   GenerationContext({
     required this.assistantMessage,
     required this.apiMessages,
+    this.costPlan,
     this.contextUsageConfiguration,
     this.contextUsageRevision,
     this.imageContext,
@@ -1663,6 +1666,7 @@ class GenerationContext {
 
   final ChatMessage assistantMessage;
   final List<Map<String, dynamic>> apiMessages;
+  final InputCostPlan? costPlan;
   final Object? contextUsageConfiguration;
   final int? contextUsageRevision;
   final RequestImageContext? imageContext;
@@ -1772,9 +1776,30 @@ class StreamingState {
   bool finishHandled = false;
   bool terminalPersisted = false;
   bool titleQueued = false;
+  Future<InputCost?>? _pendingCost;
+  InputCost? inputCost;
+  Future<void> finishCost() async {
+    final pending = _pendingCost;
+    if (pending == null) return;
+    inputCost = await pending.timeout(
+      const Duration(milliseconds: 150),
+      onTimeout: () => null,
+    );
+  }
+
   int _dispatchedRequests = 0;
   bool get requestDispatched => _dispatchedRequests > 0;
   void recordRequestDispatch() {
+    if (_dispatchedRequests == 0 &&
+        !ctx.isContinuation &&
+        ctx.assistantMessage.inputCost == null) {
+      _pendingCost = ctx.costPlan?.estimate(
+        ctx.apiMessages,
+        ctx.toolDefs,
+        ctx.config.kind,
+        ctx.imageContext,
+      );
+    }
     _dispatchedRequests++;
     partsHandler.startRequest();
   }

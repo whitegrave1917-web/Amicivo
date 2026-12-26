@@ -18,6 +18,7 @@ import '../../../core/providers/settings_provider.dart';
 import '../../../core/providers/backup_reminder_provider.dart';
 import '../../../core/models/chat_item.dart';
 import '../../../core/models/conversation.dart';
+import '../../chat/widgets/conversation_summary_dialog.dart';
 import '../../../core/providers/user_provider.dart';
 import '../../markdown_export/pages/markdown_export_page.dart';
 import '../../translate/pages/translate_page.dart';
@@ -300,6 +301,13 @@ class _SideDrawerState extends State<SideDrawer> with TickerProviderStateMixin {
               await _renameChat(context, chat);
             },
           ),
+          if (!isGroupTopic && !chatService.isTemporaryConversation(chat.id))
+            DesktopContextMenuItem(
+              icon: Lucide.FileText,
+              label: l10n.memoryTraceTriggerSummary,
+              onTap: () =>
+                  showConversationSummaryDialog(context, chatService, chat.id),
+            ),
           DesktopContextMenuItem(
             icon: Lucide.Pin,
             label: isPinned ? l10n.sideDrawerMenuUnpin : l10n.sideDrawerMenuPin,
@@ -507,6 +515,17 @@ class _SideDrawerState extends State<SideDrawer> with TickerProviderStateMixin {
                         _renameChat(context, chat);
                       },
                     ),
+                    if (!isGroupTopic &&
+                        !chatService.isTemporaryConversation(chat.id))
+                      row(
+                        icon: Lucide.FileText,
+                        label: l10n.memoryTraceTriggerSummary,
+                        action: () => showConversationSummaryDialog(
+                          context,
+                          chatService,
+                          chat.id,
+                        ),
+                      ),
                     row(
                       icon: Lucide.Pin,
                       label: isPinned

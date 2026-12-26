@@ -32,12 +32,15 @@ class ProviderOAuthService extends ChangeNotifier {
   ProviderOAuthService({
     http.Client Function(ProviderConfig)? clientFactory,
     this._codexVersion,
-  }) : _clientFactory = clientFactory ?? _clientFor;
+  }) : _clientFactory = clientFactory ?? _clientFor,
+       _loginClientFactory =
+           clientFactory ?? ((config) => _clientFor(config, login: true));
 
   static final instance = ProviderOAuthService(
     codexVersion: CodexClientVersion(),
   );
   final http.Client Function(ProviderConfig) _clientFactory;
+  final http.Client Function(ProviderConfig) _loginClientFactory;
   final CodexClientVersion? _codexVersion;
   SettingsProvider? _settings;
   final _refreshes =
@@ -97,12 +100,14 @@ class ProviderOAuthService extends ChangeNotifier {
   String _sessionKey(ProviderConfig config) =>
       '${config.id}:${config.oauthCredentials?.sessionId}';
 
-  static http.Client _clientFor(ProviderConfig config) {
+  static http.Client _clientFor(ProviderConfig config, {bool login = false}) {
     final host = config.proxyHost?.trim() ?? '';
     final port = int.tryParse(config.proxyPort ?? '');
     return DioHttpClient(
       logMode: HttpLogMode.disabled,
-      timeout: const Duration(seconds: 30),
+      timeout: login && config.oauthProvider == OAuthProvider.chatgpt
+          ? ChatGptOAuthAdapter.loginExchangeTimeout
+          : const Duration(seconds: 30),
       proxy: config.proxyEnabled == true && host.isNotEmpty && port != null
           ? NetworkProxyConfig(
               enabled: true,
@@ -154,7 +159,7 @@ class ProviderOAuthService extends ChangeNotifier {
           avatarValue: provider.icon,
         );
     _login = cancellation;
-    final client = _clientFactory(config);
+    final client = _loginClientFactory(config);
     var closed = false;
     void close() {
       if (!closed) {

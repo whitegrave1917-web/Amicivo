@@ -171,7 +171,10 @@ class MainActivity : FlutterActivity() {
                     }
                 } else if (call.method == "previewBark") {
                     sampleBark?.release()
-                    sampleBark = BorzoiService.playBark(this, bark = call.arguments as? String)
+                    sampleBark = BorzoiService.playBark(
+                        BorzoiService.localized(this, call.argument<String>("language")),
+                        bark = call.argument<String>("bark")
+                    )
                     result.success(null)
                 } else if (call.method == "reaction") {
                     val session = call.argument<String>("session")
@@ -188,6 +191,7 @@ class MainActivity : FlutterActivity() {
                 } else if (borzoiPending) {
                     result.error("busy", null, null)
                 } else {
+                    borzoiLanguage = call.argument<String>("language")
                     borzoiSession = call.argument<String>("session")
                     borzoiScale = call.argument<Int>("scale") ?: 100
                     try {
@@ -367,6 +371,7 @@ class MainActivity : FlutterActivity() {
     private var borzoiChannel: MethodChannel? = null
     private var borzoiPending = false
     private var borzoiSession: String? = null
+    private var borzoiLanguage: String? = null
     private var borzoiScale = 100
 
     private fun requestBorzoiCapture() {
@@ -380,7 +385,7 @@ class MainActivity : FlutterActivity() {
             try {
                 if (requestCode == 48401) {
                     if (!android.provider.Settings.canDrawOverlays(this)) {
-                        android.widget.Toast.makeText(this, R.string.pet_permission, 1).show()
+                        android.widget.Toast.makeText(BorzoiService.localized(this, borzoiLanguage), R.string.pet_permission, 1).show()
                         return
                     }
                     requestBorzoiCapture()
@@ -389,10 +394,11 @@ class MainActivity : FlutterActivity() {
                     val service = Intent(this, BorzoiService::class.java)
                         .putExtra("grant", data).putExtra("session", borzoiSession)
                         .putExtra("scale", borzoiScale)
+                        .putExtra("language", borzoiLanguage)
                     androidx.core.content.ContextCompat.startForegroundService(this, service)
                 }
             } catch (e: Exception) {
-                android.widget.Toast.makeText(this, R.string.pet_error, 1).show()
+                android.widget.Toast.makeText(BorzoiService.localized(this, borzoiLanguage), R.string.pet_error, 1).show()
             }
             return
         }

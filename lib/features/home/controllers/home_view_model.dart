@@ -36,6 +36,8 @@ import '../../../core/services/memory_store.dart';
 import '../../../core/services/logging/flutter_logger.dart';
 import '../../../core/services/model_spec/model_spec_resolver.dart';
 import '../../../core/services/memory/memory_pipeline.dart';
+import '../../../core/services/memory/conversation_summary_update.dart';
+import '../../../core/services/memory/digest_scheduler.dart';
 import '../../../core/services/memory/memory_trace.dart';
 import '../../../core/services/mobile_background.dart';
 import '../../../core/services/proactive_care_alarm_service.dart';
@@ -424,6 +426,7 @@ class HomeViewModel extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _digests?.dispose();
     _removedImageSubscription.cancel();
     _chatService.contextCompression.removeListener(_onCompressionChanged);
     _chatService.contextCompression.isConversationBusy = null;
@@ -626,7 +629,35 @@ class HomeViewModel extends ChangeNotifier {
     onStreamFinished?.call(conversationId);
   }
 
+  DigestScheduler? _digests;
+
+  void resumeDigests() {
+    if (_disposed ||
+        !_contextProvider.mounted ||
+        !_chatService.initialized ||
+        _chatService.chatRepositoryOrNull == null) {
+      return;
+    }
+    _digests ??= DigestScheduler.forChat(
+      chat: _chatService,
+      assistants: _contextProvider.read<AssistantProvider>(),
+      settings: _contextProvider.read<SettingsProvider>(),
+      busy: () =>
+          _disposed ||
+          !_contextProvider.mounted ||
+          _chatController.loadingConversationIds.isNotEmpty,
+    );
+    unawaited(_digests!.resume());
+  }
+
   Future<void> _onAssistantMessageFinished(ChatMessage message) async {
+    unawaited(
+      _digests?.completed(
+        message.conversationId,
+        message.id,
+        started: message.timestamp,
+      ),
+    );
     await onAssistantMessageFinished?.call(message);
     _onMaybeOrganizeMemory(message.conversationId);
   }
@@ -2029,6 +2060,7 @@ class HomeViewModel extends ChangeNotifier {
 
     final convo = _chatService.getCompleteConversation(id);
     if (convo != null) {
+      _summarizeOutgoing(id);
       _chatService.setCurrentConversation(id);
       _syncContextUsageConversation(id);
       // Assistant preference persistence runs concurrently with the window
@@ -2100,6 +2132,7 @@ class HomeViewModel extends ChangeNotifier {
     // Capture the outgoing reply while its window is still installed. The
     // target is ready to show even if the checkpoint writer is busy.
     _chatActions.saveProgressOnNavigation(currentConversation);
+    _summarizeOutgoing(id);
     _chatService.setCurrentConversation(id);
     _syncContextUsageConversation(id);
     _chatController.commitConversationWindow(
@@ -2179,6 +2212,7 @@ class HomeViewModel extends ChangeNotifier {
       reuseNewEntry: true,
     );
 
+    _summarizeOutgoing(conversation.id);
     final restoringEntry = existingEntryId == conversation.id;
     if (restoringEntry) {
       // Presets can already have persisted messages in an unsent new entry.
@@ -2254,6 +2288,7 @@ class HomeViewModel extends ChangeNotifier {
       temporary: true,
     );
 
+    _summarizeOutgoing(conversation.id);
     _chatController.setDraftConversation(conversation);
     _syncContextUsageConversation(conversation.id);
     _streamController.clearAllState(
@@ -2279,6 +2314,7 @@ class HomeViewModel extends ChangeNotifier {
     // the fork only while its original owner is still current.
     if (_chatService.currentConversationId != newConvo.id) return;
     // Switch to the new conversation
+    _summarizeOutgoing(newConvo.id);
     _chatService.setCurrentConversation(newConvo.id);
     _syncContextUsageConversation(newConvo.id);
     await _chatController.setCurrentConversationAndLoad(newConvo);
@@ -2877,12 +2913,22 @@ class HomeViewModel extends ChangeNotifier {
   // Summary Generation
   // ============================================================================
 
-  /// Generate summary for a conversation if conditions are met.
-  /// Triggers after the configured number of new messages since last summary.
+  final _summaryJobs = <String, ({int revision, Future<void> done})>{};
+
+  void _summarizeOutgoing(String targetId) {
+    final id = currentConversation?.id;
+    if (id == null || id == targetId || _disposed) return;
+    _runBackgroundTask(
+      BackgroundTaskKind.summary,
+      _maybeGenerateSummaryFor(id),
+    );
+  }
+
   Future<void> _maybeGenerateSummaryFor(String conversationId) async {
+    if (_disposed || !_contextProvider.mounted) return;
     final convo = _chatService.getConversation(conversationId);
-    if (convo == null) return;
-    // Summaries only feed past-conversation search; temporary chats are never searchable.
+    if (convo == null || convo.summaryExcluded) return;
+    // Temporary chats must not leave a summary behind.
     if (_chatService.isTemporaryConversation(convo.id)) return;
     // Same reason as memory: the summary would be filed under whichever
     // assistant happens to be selected, for a conversation it does not own.
@@ -2901,24 +2947,40 @@ class HomeViewModel extends ChangeNotifier {
     final reasoning = settings.summaryGenerationReasoningFor(assistant);
 
     final legacy = settings.legacyMemoryMode;
-    if (legacy) {
-      if (assistant?.allowPastConversationRecall != true) return;
-    } else if (!MemoryPipelineService.shouldGenerateConversationSummary(
-      allowPastConversationRecall:
-          assistant?.allowPastConversationRecall == true,
-      generateConversationSummary:
-          assistant?.generateConversationSummary == true,
-    )) {
-      return;
+    bool enabled(Assistant? a) => legacy
+        ? a?.allowPastConversationRecall == true
+        : MemoryPipelineService.shouldGenerateConversationSummary(
+            allowPastConversationRecall: a?.allowPastConversationRecall == true,
+            generateConversationSummary: a?.generateConversationSummary == true,
+          );
+    if (!enabled(assistant)) return;
+    final revision = _chatService.contextRevision(conversationId);
+    final owner = convo.assistantId;
+    final cursor = convo.lastSummarizedMessageCount;
+    final previousSummary = (convo.summary ?? '').trim();
+    bool stillCurrent() {
+      if (_disposed ||
+          !_contextProvider.mounted ||
+          settings.legacyMemoryMode != legacy) {
+        return false;
+      }
+      final latest = _chatService.getConversation(conversationId);
+      return latest != null &&
+          latest.assistantId == owner &&
+          !latest.isGroupConversation &&
+          !_chatService.isTemporaryConversation(conversationId) &&
+          !latest.summaryExcluded &&
+          latest.lastSummarizedMessageCount == cursor &&
+          (latest.summary ?? '').trim() == previousSummary &&
+          _chatService.contextRevision(conversationId) == revision &&
+          enabled(assistantProvider.resolveConversationAssistant(owner));
     }
 
     final triggerMessageCount =
         assistant?.recentChatsSummaryMessageCount ??
         Assistant.defaultRecentChatsSummaryMessageCount;
-    if (msgCount == 0 ||
-        msgCount - convo.lastSummarizedMessageCount < triggerMessageCount) {
-      return;
-    }
+    // Reply completion and leaving a chat obey the same per-assistant interval.
+    if (msgCount <= cursor || msgCount - cursor < triggerMessageCount) return;
 
     // Use summary model if configured, else fall back to title model, then current model
     final provKey =
@@ -2935,75 +2997,113 @@ class HomeViewModel extends ChangeNotifier {
 
     final cfg = settings.getProviderConfig(provKey);
 
-    final previousSummary = (convo.summary ?? '').trim();
-    final content = await _chatService.generateSummarySource(
-      convo.id,
-      start: convo.lastSummarizedMessageCount.clamp(0, msgCount),
-      end: msgCount,
-    );
-    if (content.isEmpty) return;
-
-    final prompt = settings.summaryPrompt
-        .replaceAll('{previous_summary}', previousSummary)
-        .replaceAll('{user_messages}', content);
-
-    final traceHandle = legacy ? null : _beginSummaryTrace(convo, assistant);
-    final traceStep = traceHandle?.beginStep(
-      MemoryTraceStepKind.conversationSummary,
-    );
-    traceStep?.appendPrompt(prompt);
-
-    try {
-      final summary = (await ChatApiService.generateText(
-        attribution: UsageAttribution(
-          UsagePurpose.summary,
-          conversationId: convo.id,
-          assistantId: convo.assistantId,
-        ),
-        conversationId: convo.id,
-        config: cfg,
-        modelId: mdlId,
-        prompt: prompt,
-        reasoning: reasoning,
-        skipImageParsing: true,
-      )).trim();
-      traceStep?.appendResponse(summary);
-
-      if (summary.isNotEmpty) {
-        await _chatService.updateConversationSummary(
-          convo.id,
-          summary,
-          msgCount,
-        );
-        traceStep?.addMutation(
-          MemoryTraceMutation(
-            kind: MemoryTraceMutationKind.conversationSummaryWritten,
-            targetId: convo.id,
-            before: previousSummary.isEmpty ? null : previousSummary,
-            after: summary,
-          ),
-        );
+    final running = _summaryJobs[conversationId];
+    if (running != null) {
+      await running.done;
+      if (running.revision != revision && stillCurrent()) {
+        await _maybeGenerateSummaryFor(conversationId);
       }
-      traceStep?.finish(MemoryTraceStepStatus.success);
-      traceHandle?.commit(advanced: summary.isNotEmpty);
-      if (summary.isNotEmpty) {
-        if (currentConversation?.id == convo.id) {
+      return;
+    }
+    Future<void> generate() async {
+      final original = convo.copyWith();
+      final content = await _chatService.generateSummarySource(
+        convo.id,
+        start: cursor.clamp(0, msgCount),
+        end: msgCount,
+        requireComplete: true,
+      );
+      if (content.isEmpty || !stillCurrent()) return;
+
+      final update = ConversationSummaryUpdate(
+        settings.summaryPrompt,
+        previousSummary,
+      );
+      final prompt = update.render(content);
+
+      final traceHandle = legacy ? null : _beginSummaryTrace(convo, assistant);
+      final traceStep = traceHandle?.beginStep(
+        MemoryTraceStepKind.conversationSummary,
+      );
+      traceStep?.appendPrompt(prompt);
+
+      try {
+        final response = (await ChatApiService.generateText(
+          attribution: UsageAttribution(
+            UsagePurpose.summary,
+            conversationId: convo.id,
+            assistantId: convo.assistantId,
+          ),
+          conversationId: convo.id,
+          config: cfg,
+          modelId: mdlId,
+          prompt: prompt,
+          reasoning: reasoning,
+          skipImageParsing: true,
+        )).trim();
+        traceStep?.appendResponse(response);
+        if (response.isEmpty) {
+          traceStep?.finish(
+            MemoryTraceStepStatus.failed,
+            error: 'empty_response',
+          );
+          traceHandle?.commit(error: 'empty_response');
+          onBackgroundTaskError?.call(
+            BackgroundTaskKind.summary,
+            'empty_response',
+          );
+          return;
+        }
+        if (!stillCurrent()) {
+          traceStep?.finish(MemoryTraceStepStatus.skipped);
+          traceHandle?.commit();
+          return;
+        }
+        final summary = update.apply(response);
+        final changed = summary != previousSummary;
+        await _chatService.saveSummarySettings(
+          original,
+          summary: changed ? summary : original.summary,
+          excluded: false,
+          cursor: msgCount,
+        );
+        if (changed) {
+          unawaited(_digests?.summarized(conversationId, msgCount));
+          traceStep?.addMutation(
+            MemoryTraceMutation(
+              kind: MemoryTraceMutationKind.conversationSummaryWritten,
+              targetId: convo.id,
+              before: previousSummary.isEmpty ? null : previousSummary,
+              after: summary,
+            ),
+          );
+        }
+        traceStep?.finish(
+          changed
+              ? MemoryTraceStepStatus.success
+              : MemoryTraceStepStatus.skipped,
+        );
+        traceHandle?.commit(advanced: true);
+        if (!_disposed && currentConversation?.id == convo.id) {
           _chatController.updateCurrentConversation(
             _chatService.getConversation(convo.id),
           );
           notifyListeners();
         }
-      } else {
-        onBackgroundTaskError?.call(
-          BackgroundTaskKind.summary,
-          'empty_response',
-        );
+      } catch (e) {
+        // Keep the old summary when background generation fails.
+        traceStep?.finish(MemoryTraceStepStatus.failed, error: e.toString());
+        traceHandle?.commit(error: e.toString());
+        onBackgroundTaskError?.call(BackgroundTaskKind.summary, e);
       }
-    } catch (e) {
-      // Keep the old summary when background generation fails.
-      traceStep?.finish(MemoryTraceStepStatus.failed, error: e.toString());
-      traceHandle?.commit(error: e.toString());
-      onBackgroundTaskError?.call(BackgroundTaskKind.summary, e);
+    }
+
+    final job = generate();
+    _summaryJobs[conversationId] = (revision: revision, done: job);
+    try {
+      await job;
+    } finally {
+      _summaryJobs.remove(conversationId);
     }
   }
 

@@ -89,7 +89,59 @@ void main() {
     expect(credentials.sessionId, stored.sessionId);
   });
 
-  test('token requests time out after OMP 15-second limit', () {
+  test('login exchange waits 60 seconds and preserves the failed stage', () {
+    fakeAsync((async) {
+      Object? failure;
+      var exchanges = 0;
+      adapter
+          .login(
+            OAuthWire(
+              MockClient((request) async {
+                if (request.url.path.endsWith('/usercode')) {
+                  return json({
+                    'device_auth_id': 'id',
+                    'user_code': 'code',
+                    'interval': 2,
+                  });
+                }
+                if (request.url.path.endsWith('/deviceauth/token')) {
+                  return json({
+                    'authorization_code': 'code',
+                    'code_verifier': 'verifier',
+                  });
+                }
+                exchanges++;
+                return Completer<http.Response>().future;
+              }),
+            ),
+            OAuthCancellation(),
+            (_) async {},
+            deviceCode: true,
+          )
+          .then<void>(
+            (_) => fail('Unexpected login'),
+            onError: (Object e) {
+              failure = e;
+            },
+          );
+      async.flushMicrotasks();
+      async.elapse(const Duration(seconds: 5));
+      expect(exchanges, 1);
+      async.elapse(const Duration(seconds: 59));
+      expect(failure, isNull);
+      async.elapse(const Duration(seconds: 1));
+      expect(
+        (failure as ProviderOAuthException).kind,
+        ProviderOAuthFailure.timeout,
+      );
+      expect(
+        (failure as ProviderOAuthException).stage,
+        ProviderOAuthStage.exchangeToken,
+      );
+    });
+  });
+
+  test('refresh requests retain the 15-second limit', () {
     fakeAsync((async) {
       Object? failure;
       adapter

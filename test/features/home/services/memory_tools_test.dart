@@ -1015,6 +1015,22 @@ void main() {
         expect(results, isNotEmpty);
         expect(results.every((r) => r['conversationId'] != current.id), isTrue);
         expect(results.first['summary'], contains('Drift'));
+        await chatService.saveSummarySettings(
+          chatService.getConversation(past.id)!,
+          summary: 'hidden note',
+          excluded: true,
+          cursor: 1,
+        );
+        final second = await call(
+          MemoryTools.chatSearch,
+          {'query': 'Drift migration'},
+          a: assistant(enableMemory: false, allowPastConversationRecall: true),
+          chatService: chatService,
+          conversationId: current.id,
+        );
+        final hidden = (decode(second!)['results'] as List).first;
+        expect(hidden['snippet'], isNotEmpty);
+        expect(hidden.containsKey('summary'), isFalse);
         expect(results.first['snippet'], isNotEmpty);
       },
     );

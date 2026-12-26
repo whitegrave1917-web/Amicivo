@@ -13,6 +13,7 @@ import '../../providers/settings_provider.dart';
 import '../api/chat_api_helpers.dart';
 import '../api/embedding/embedding_api_service.dart';
 import 'memory_lifecycle_logs.dart';
+import 'memory_diagnostics.dart';
 import 'memory_retriever_config.dart';
 
 typedef EmbedMemoryText =
@@ -21,6 +22,12 @@ typedef EmbedMemoryText =
       EmbeddingTask task,
       Duration timeout,
     );
+
+class NoMemoryVectors implements Exception {
+  const NoMemoryVectors(this.stale, this.invalid);
+  final int stale;
+  final int invalid;
+}
 
 class MemoryEmbeddingDimensionMismatch implements Exception {
   const MemoryEmbeddingDimensionMismatch(this.expected, this.actual);
@@ -557,6 +564,9 @@ class MemoryVectorIndex {
     required int limit,
     String? assistantId,
     MemoryType? type,
+    Duration? queryTimeout,
+    double? threshold,
+    void Function(VectorScan)? onScan,
   }) async {
     if (_disposed || limit <= 0) return [];
     await _ensureTable();
@@ -605,21 +615,42 @@ class MemoryVectorIndex {
         },
       );
     }
-    if (valid.isEmpty) return [];
+    if (valid.isEmpty) {
+      if (queryTimeout != null) {
+        throw NoMemoryVectors(staleContent, invalidVector);
+      }
+      return [];
+    }
+    final timeout = queryTimeout ?? config.embeddingTimeout;
     final vectors = await model
-        .embed([query], EmbeddingTask.query, config.embeddingTimeout)
-        .timeout(config.embeddingTimeout);
+        .embed([query], EmbeddingTask.query, timeout)
+        .timeout(timeout);
     if (_disposed ||
         vectors.length != 1 ||
         !model.validVector(vectors.single)) {
+      if (queryTimeout != null) {
+        throw const FormatException('Invalid query vector');
+      }
       return [];
     }
+    final cutoff = threshold ?? config.embeddingThreshold;
+    final scores = onScan == null ? null : <VectorScore>[];
     final matches = <MemoryVectorMatch>[];
     for (final row in valid) {
-      final score = _cosine(row.vector, vectors.single);
-      if (score.isFinite && score >= config.embeddingThreshold) {
+      final score = cosineSimilarity(row.vector, vectors.single);
+      if (!score.isFinite) continue;
+      scores?.add((id: row.id, score: score));
+      if (score >= cutoff) {
         matches.add((id: row.id, content: row.content, score: score));
       }
+    }
+    if (scores != null) {
+      scores.sort(
+        (a, b) => a.score == b.score
+            ? a.id.compareTo(b.id)
+            : b.score.compareTo(a.score),
+      );
+      onScan!(VectorScan(cutoff, scores, limit));
     }
     matches.sort((a, b) {
       final byScore = b.score.compareTo(a.score);
@@ -647,7 +678,7 @@ class MemoryVectorIndex {
     return data.buffer.asUint8List();
   }
 
-  static double _cosine(List<double> a, List<double> b) {
+  static double cosineSimilarity(List<double> a, List<double> b) {
     var dot = 0.0, aNorm = 0.0, bNorm = 0.0;
     for (var i = 0; i < a.length; i++) {
       dot += a[i] * b[i];

@@ -128,14 +128,13 @@ class MemoryProfileDistiller {
   /// failure (caller still advances watermark per §12.8).
   Future<bool> run({
     required MemoryPromptLang lang,
-    required String? assistantId,
     required Future<String> Function(String prompt) llmCall,
     String? overrideZh,
     String? overrideEn,
     MemoryTraceStep? traceStep,
   }) async {
     final identity = await chatRepository.queryVisibleMemories(
-      assistantId: assistantId,
+      assistantId: null, // Profile fields are shared across assistants.
       type: MemoryType.identity,
     );
     if (identity.isEmpty) {
@@ -179,18 +178,14 @@ class MemoryProfileDistiller {
 
     for (final field in parsed.fields) {
       try {
-        String? before;
-        for (final existing in profile) {
-          if (existing.key == field.key) {
-            before = existing.value;
-            break;
-          }
-        }
-        await repository.putProfileField(
+        final existing = profile.where((e) => e.key == field.key).firstOrNull;
+        final before = existing?.value;
+        final written = await repository.putDistilledProfileField(
           field.key,
           field.value,
-          MemorySource.distilled,
+          expected: existing,
         );
+        if (!written) continue;
         traceStep?.addMutation(
           MemoryTraceMutation(
             kind: MemoryTraceMutationKind.profileFieldWritten,

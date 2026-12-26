@@ -6,6 +6,28 @@ import '../../../core/utils/token_estimator.dart';
 import '../../../l10n/app_localizations.dart';
 import '../../home/services/chat_memory_recall.dart';
 
+String routerIssueText(BuildContext context, RouterOutputIssue issue) {
+  final zh = Localizations.localeOf(context).languageCode == 'zh';
+  return switch (issue) {
+    RouterOutputIssue.empty => zh ? '路由模型返回了空内容' : 'Empty router response',
+    RouterOutputIssue.tooLong =>
+      zh ? '返回内容超过 8192 个字符' : 'Router response exceeds 8192 characters',
+    RouterOutputIssue.invalidJson =>
+      zh
+          ? '无法解析为单个 JSON 对象，请检查是否有额外说明或内容截断'
+          : 'Invalid JSON. Check for extra text or a truncated response.',
+    RouterOutputIssue.notObject =>
+      zh ? '返回的 JSON 顶层必须是对象' : 'Expected a JSON object',
+    RouterOutputIssue.missingField => zh ? '缺少必填字段' : 'Missing required field',
+    RouterOutputIssue.extraField => zh ? '包含未定义的字段' : 'Unexpected field',
+    RouterOutputIssue.forbiddenTarget =>
+      zh ? '请求了本轮未授权的记忆来源' : 'Unauthorized retrieval target',
+    RouterOutputIssue.inconsistentPlan =>
+      zh ? '检索决策、范围、来源和查询互相矛盾' : 'Inconsistent retrieval plan',
+    _ => zh ? '字段格式或取值错误 · ${issue.name}' : 'Invalid field: ${issue.name}',
+  };
+}
+
 class ChatMemoryRecallCard extends StatelessWidget {
   const ChatMemoryRecallCard({
     super.key,
@@ -74,10 +96,13 @@ class ChatMemoryRecallCard extends StatelessWidget {
               childrenPadding: const EdgeInsets.fromLTRB(14, 0, 14, 12),
               expandedCrossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(
-                  'Router · ${details.route.failure == null ? details.route.decision.name.toUpperCase() : 'ERROR'} · ${_duration(details.routerTime)}',
-                ),
-                if (details.route.reason.isNotEmpty)
+                if (!details.route.fast)
+                  Text(
+                    'Router · ${details.route.failure == null ? details.route.decision.name.toUpperCase() : 'ERROR'} · ${_duration(details.routerTime)}',
+                  ),
+                if (details.route.outputIssue case final issue?)
+                  SelectableText(routerIssueText(context, issue))
+                else if (details.route.reason.isNotEmpty)
                   SelectableText(details.route.reason),
                 if (details.retrievalTime case final duration?)
                   Text('${l10n.memoryRecallQueries} · ${_duration(duration)}'),
@@ -86,6 +111,12 @@ class ChatMemoryRecallCard extends StatelessWidget {
                     SelectableText(
                       '${_channel(lookup.channel)} · ${lookup.query}',
                     ),
+                if (details.route.diagnostic case final message?)
+                  SelectableText(message),
+                for (final message in result?.diagnostics ?? const <String>[])
+                  SelectableText(message),
+                for (final scan in result?.scans ?? const [])
+                  RecallSimilarityPanel(scan: scan.toJson(detailed: true)),
                 if (fallback)
                   Text(
                     [
@@ -179,6 +210,87 @@ class ChatMemoryRecallCard extends StatelessWidget {
       children: [
         SelectableText(String.fromCharCodes(hit.text.runes.take(600))),
       ],
+    );
+  }
+}
+
+/// Render the same pre-filter statistics for a live reply and a saved log.
+/// Build the potentially long score list lazily, only on demand.
+class RecallSimilarityPanel extends StatelessWidget {
+  const RecallSimilarityPanel({super.key, required this.scan, this.openSource});
+  final Map<String, dynamic> scan;
+  final void Function(String id)? openSource;
+
+  @override
+  Widget build(BuildContext context) {
+    final zh = Localizations.localeOf(context).languageCode == 'zh';
+    String fmt(Object? n) => n is num ? n.toStringAsFixed(3) : '—';
+    final threshold = scan['threshold'];
+    final count = scan['count'];
+    final scores = scan['scores'];
+    final label = zh ? '向量相似度' : 'Vector similarity';
+    final summary = zh
+        ? '最高 ${fmt(scan['max'])} · 平均 ${fmt(scan['mean'])}'
+        : 'Max ${fmt(scan['max'])} · Mean ${fmt(scan['mean'])}';
+    final passed = zh
+        ? '门槛 ${fmt(threshold)} · ${scan['passed']} / $count 达标'
+        : 'Cutoff ${fmt(threshold)} · ${scan['passed']} / $count passed';
+    final limit = scan['limit'];
+    return ListTile(
+      contentPadding: EdgeInsets.zero,
+      dense: true,
+      title: Text('$label · $passed'),
+      subtitle: Text(summary),
+      trailing: scores is List && scores.isNotEmpty
+          ? const Icon(Icons.chevron_right)
+          : null,
+      onTap: scores is! List || scores.isEmpty
+          ? null
+          : () => showDialog<void>(
+              context: context,
+              builder: (dialog) => AlertDialog(
+                title: Text(label),
+                content: SizedBox(
+                  width: 460,
+                  height: 420,
+                  child: ListView.builder(
+                    itemCount: scores.length,
+                    itemBuilder: (_, i) {
+                      final pair = scores[i];
+                      if (pair is! List ||
+                          pair.length != 2 ||
+                          pair.first is! String ||
+                          pair.last is! num) {
+                        return const SizedBox.shrink();
+                      }
+                      final id = pair.first as String;
+                      final score = pair.last as num;
+                      final reason = threshold is num && score < threshold
+                          ? (zh ? '低于门槛' : 'Below cutoff')
+                          : limit is int && i >= limit
+                          ? (zh ? '超出候选上限' : 'Outside candidate limit')
+                          : (zh ? '向量候选' : 'Vector candidate');
+                      return ListTile(
+                        dense: true,
+                        title: Text('${fmt(score)} · $reason'),
+                        subtitle: Text(id),
+                        onTap: openSource == null
+                            ? null
+                            : () => openSource!(id),
+                      );
+                    },
+                  ),
+                ),
+                actions: [
+                  TextButton(
+                    onPressed: () => Navigator.pop(dialog),
+                    child: Text(
+                      MaterialLocalizations.of(context).closeButtonLabel,
+                    ),
+                  ),
+                ],
+              ),
+            ),
     );
   }
 }

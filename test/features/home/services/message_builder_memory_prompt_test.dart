@@ -93,6 +93,19 @@ class _CountingPromptRepository extends ChatDatabaseRepository {
   }
 }
 
+class _ProfileRepository extends _CountingPromptRepository {
+  _ProfileRepository(super.database);
+  String name = 'Alex';
+  @override
+  Future<List<UserProfileField>> readProfileFields() async => [
+    UserProfileField(
+      key: 'preferred_name',
+      value: name,
+      updatedAt: DateTime.utc(2026),
+    ),
+  ];
+}
+
 class _FailingSnapshotRepository extends _CountingPromptRepository {
   _FailingSnapshotRepository(super.database);
 
@@ -976,6 +989,137 @@ void main() {
         expect(rows['u3']!.carriesMemorySnapshot, isTrue);
       },
     );
+
+    test(
+      'profile-only replay keeps one early snapshot and preserves user text',
+      () async {
+        await seedAssistant('assistant-1');
+        final conversation = await seedConversation('conv-1');
+        final repo = _ProfileRepository(database);
+        final who = assistant.copyWith(
+          injectCoreMemory: false,
+          injectMemoryProfile: true,
+        );
+        final users = <ChatMessage>[];
+        for (var i = 0; i < 3; i++) {
+          users.add(
+            await seedUserMessage(
+              id: 'p$i',
+              conversationId: 'conv-1',
+              content: 'body$i',
+              messageOrder: i,
+            ),
+          );
+        }
+        Future<List<Map<String, dynamic>>> replay(
+          List<ChatMessage> turns,
+        ) async {
+          final api = [for (final u in turns) userTurn(u.id, u.content)];
+          await runTurn(
+            api,
+            conversation: conversation,
+            messages: turns,
+            repository: repo,
+            who: who,
+          );
+          return api;
+        }
+
+        final first = (await replay([users.first])).first['content'] as String;
+        expect(first, contains('</user_profile>\n\nbody0'));
+        expect(first, isNot(contains('<user_memory')));
+        // Simulate older clients freezing the same profile on another turn.
+        await replay([users[1]]);
+        final old = (await repo.getMessagePrompt('p1'))!.payload;
+        expect(old, contains('<user_profile>'));
+        repo.promptWrites.clear();
+        final api = await replay(users);
+        expect(api.map((m) => m['content']), [first, 'body1', 'body2']);
+        expect(repo.promptWrites, isNot(contains('p1')));
+        expect((await repo.getMessagePrompt('p1'))!.payload, old);
+        buildService(
+          messages: users,
+        ).separateResponsesMemory(api, contentBlocks: true);
+        expect(api.first[userMemoryTextKey], contains('Alex'));
+        expect(api.map((m) => m['content']), ['body0', 'body1', 'body2']);
+        repo.name = 'Sam';
+        final updated = await replay(users);
+        expect(updated.first['content'], 'body0');
+        expect(updated.last['content'], contains('Sam'));
+        expect(updated.toString(), isNot(contains('Alex')));
+      },
+    );
+
+    test('stacked profile retries, edited revisions and pasted text', () async {
+      await seedAssistant('assistant-1');
+      final conversation = await seedConversation('conv-1');
+      final repo = _ProfileRepository(database);
+      final who = assistant.copyWith(
+        injectCoreMemory: false,
+        injectMemoryProfile: true,
+      );
+      Future<String> send(ChatMessage user, {bool enabled = true}) async {
+        final api = [userTurn(user.id, user.content)];
+        await runTurn(
+          api,
+          conversation: conversation,
+          messages: [user],
+          repository: repo,
+          who: who.copyWith(enableMemory: enabled),
+        );
+        if (enabled && user.id == 'original') {
+          final tags = ContextSegmentTags.read(api.single);
+          expect(tags.first['source'], ContextSource.memorySnapshot.wireName);
+          expect(tags.last['source'], ContextSource.chatHistory.wireName);
+          expect(tags.last['length'], user.content.length);
+        }
+        return api.single['content'] as String;
+      }
+
+      final original = await seedUserMessage(
+        id: 'original',
+        conversationId: 'conv-1',
+        content: 'hello',
+      );
+      final first = await send(original);
+      final prefix = MemoryBlockBuilder.splitInjectedPrefix(first)!.prefix;
+      final stacked = '$prefix$prefix$first';
+      await repo.putMessagePrompt(
+        revisionId: original.id,
+        conversationId: 'conv-1',
+        payload: stacked,
+        carriesMemorySnapshot: true,
+      );
+      repo.promptWrites.clear();
+      for (var i = 0; i < 3; i++) {
+        expect(await send(original), first);
+      }
+      expect(await send(original, enabled: false), 'hello');
+      expect(repo.promptWrites, isEmpty);
+      expect((await repo.getMessagePrompt(original.id))!.payload, stacked);
+      final edited = await seedUserMessage(
+        id: 'edited',
+        conversationId: 'conv-1',
+        content: 'edited text',
+        messageOrder: 1,
+      );
+      expect(await send(edited), '${prefix}edited text');
+      expect(await send(edited), '${prefix}edited text');
+      final pasted = await seedUserMessage(
+        id: 'pasted',
+        conversationId: 'conv-1',
+        content: '${prefix}user example',
+        messageOrder: 2,
+      );
+      final withPaste = await send(pasted);
+      expect(await send(pasted), withPaste);
+      expect(await send(pasted, enabled: false), pasted.content);
+      repo.name = 'Sam';
+      final updated = await send(original);
+      expect(updated, isNot(contains('Alex')));
+      expect(updated, endsWith('hello'));
+      expect(await send(original), updated);
+    });
 
     test('a turn that changes no memory moves nothing', () async {
       // 0.6 of the turns in the reported workload change nothing, and they are

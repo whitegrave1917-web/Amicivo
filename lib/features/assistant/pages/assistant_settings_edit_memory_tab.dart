@@ -170,6 +170,7 @@ class _MemoryTabState extends State<_MemoryTab> {
 
     final l10n = AppLocalizations.of(context)!;
     final cs = Theme.of(context).colorScheme;
+    final zh = l10n.localeName.startsWith('zh');
     final ap = context.watch<AssistantProvider>();
     final a = ap.getById(widget.assistantId)!;
     final mp = context.watch<MemoryProviderV2>();
@@ -368,7 +369,9 @@ class _MemoryTabState extends State<_MemoryTab> {
                             context,
                             icon: Lucide.FileText,
                             label: l10n.assistantEditGenerateSummaryTitle,
-                            tip: l10n.assistantEditGenerateSummarySubtitle,
+                            tip: zh
+                                ? '后台生成摘要，用于搜索和聊天开场。'
+                                : 'Summaries support search and opening context.',
                             value: a.generateConversationSummary,
                             onChanged: (v) async {
                               await context
@@ -388,6 +391,11 @@ class _MemoryTabState extends State<_MemoryTab> {
                                       _RecentChatsSummaryFrequencySection(
                                         assistant: a,
                                         desktop: _isDesktopPlatform,
+                                      ),
+                                      _iosDivider(context),
+                                      _RecentSummaryLimit(
+                                        key: ValueKey(a.id),
+                                        assistant: a,
                                       ),
                                     ],
                                   )
@@ -651,27 +659,7 @@ class _MemoryTabState extends State<_MemoryTab> {
     BuildContext context,
     Conversation conversation,
     ChatService chatService,
-  ) async {
-    final l10n = AppLocalizations.of(context)!;
-    final text = await _showMemoryTextSheet(
-      context,
-      title: l10n.assistantEditSummaryDialogTitle,
-      label: l10n.assistantEditSummaryDialogTitle,
-      hintText: l10n.assistantEditSummaryDialogHint,
-      initialValue: conversation.summary ?? '',
-      allowEmpty: true,
-    );
-    if (text == null) return;
-    if (text.isEmpty) {
-      await chatService.clearConversationSummary(conversation.id);
-    } else {
-      await chatService.updateConversationSummary(
-        conversation.id,
-        text,
-        conversation.lastSummarizedMessageCount,
-      );
-    }
-  }
+  ) => showConversationSummaryDialog(context, chatService, conversation.id);
 
   Future<void> _confirmDeleteSummary(
     BuildContext context,
@@ -1425,6 +1413,137 @@ class _MemoryWriteScopeSection extends StatelessWidget {
       tip: l10n.assistantEditWriteScopeSubtitle,
       detailText: _label(l10n, selected),
       onTap: () => _openPicker(context),
+    );
+  }
+}
+
+class _RecentSummaryLimit extends StatefulWidget {
+  const _RecentSummaryLimit({required this.assistant, super.key});
+  final Assistant assistant;
+
+  @override
+  State<_RecentSummaryLimit> createState() => _RecentSummaryLimitState();
+}
+
+class _RecentSummaryLimitState extends State<_RecentSummaryLimit> {
+  late final _controller = TextEditingController(
+    text: widget.assistant.recentSummaryLimit.toString(),
+  );
+  final _focus = FocusNode();
+
+  @override
+  void initState() {
+    super.initState();
+    _focus.addListener(_sync);
+  }
+
+  void _sync() {
+    if (_focus.hasFocus) return;
+    final saved = widget.assistant.recentSummaryLimit.toString();
+    if (_controller.text != saved) _controller.text = saved;
+  }
+
+  @override
+  void didUpdateWidget(_RecentSummaryLimit oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    _sync();
+  }
+
+  @override
+  void dispose() {
+    _focus.dispose();
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final zh = AppLocalizations.of(context)!.localeName.startsWith('zh');
+    final label = zh ? '开场引用最近摘要' : 'Recent summaries at chat start';
+    final border = OutlineInputBorder(
+      borderRadius: BorderRadius.circular(12),
+      borderSide: BorderSide.none,
+    );
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+      child: Row(
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(label, style: theme.textTheme.bodyLarge),
+                const SizedBox(height: 4),
+                Text(
+                  zh
+                      ? '同一助手和工作区，0–10 条，0 关闭'
+                      : 'Same assistant and workspace. Enter 0–10, or 0 to turn off.',
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: theme.colorScheme.onSurfaceVariant,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 12),
+          SizedBox(
+            width: 76,
+            child: Semantics(
+              label: label,
+              child: TextField(
+                key: const ValueKey('recent-summary-limit'),
+                controller: _controller,
+                focusNode: _focus,
+                textAlign: TextAlign.center,
+                keyboardType: TextInputType.number,
+                textInputAction: TextInputAction.done,
+                selectAllOnFocus: true,
+                onTapOutside: (_) => _focus.unfocus(),
+                inputFormatters: [
+                  TextInputFormatter.withFunction(
+                    (old, next) =>
+                        RegExp(r'^(?:[0-9]|10)?$').hasMatch(next.text)
+                        ? next
+                        : old,
+                  ),
+                ],
+                decoration: InputDecoration(
+                  isDense: true,
+                  filled: true,
+                  fillColor: theme.colorScheme.onSurface.withValues(
+                    alpha: 0.065,
+                  ),
+                  contentPadding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 12,
+                  ),
+                  border: border,
+                  enabledBorder: border,
+                  focusedBorder: border.copyWith(
+                    borderSide: BorderSide(
+                      color: theme.colorScheme.primary,
+                      width: 1.5,
+                    ),
+                  ),
+                ),
+                onChanged: (text) {
+                  final value = int.tryParse(text);
+                  final ap = context.read<AssistantProvider>();
+                  final current = ap.getById(widget.assistant.id);
+                  if (value != null &&
+                      current != null &&
+                      value != current.recentSummaryLimit) {
+                    ap.updateAssistant(
+                      current.copyWith(recentSummaryLimit: value),
+                    );
+                  }
+                },
+              ),
+            ),
+          ),
+        ],
+      ),
     );
   }
 }
